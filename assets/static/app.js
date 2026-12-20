@@ -78,12 +78,13 @@ function toast(msg, bad) {
   toastTimer = setTimeout(() => (t.className = "toast" + (bad ? " bad" : "")), 3200);
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, signal) {
   const r = await fetch("api/" + path, {
     method,
     headers: { "Content-Type": "application/json", "X-DARVAZEH": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
     credentials: "same-origin",
+    signal,
   });
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "login") { showLogin(); throw new Error(data.error || "وارد نشده‌اید"); }
@@ -195,7 +196,7 @@ $("#theme").addEventListener("click", () => {
 });
 
 function showLogin() {
-  $("#release-dialog").close();
+  stopReleaseWatch();
   $("#app").hidden = true;
   $("#login").hidden = false;
   clearTimeout(pollTimer);
@@ -218,7 +219,7 @@ $("#check-now").addEventListener("click", (ev) => act(ev.currentTarget, () => ap
 
 const VIEWS = ["dashboard", "services", "tests", "connect", "routing", "history", "settings"];
 function route() {
-  const v = location.hash.slice(1);
+  const v = location.hash==="#update" ? "settings" : location.hash.slice(1);
   if(view==="routing" && v!=="routing" && $(".routing-desk [data-dirty=true]") &&
     !confirm("صفحهٔ روتینگ را بدون ذخیرهٔ تغییرات ترک می‌کنید؟")){
     history.replaceState(null,"","#routing");
@@ -1125,7 +1126,7 @@ function controlPage(title,banner,sections){
     nav.append(h("button",{type:"button",onclick:()=>show(i)},routeIcon(key),label));
     body.append(node);
   });
-  show(0);
+  show(location.hash==="#update" ? sections.length-1 : 0);
   return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title)),
     banner,h("div",{class:"control-layout"},nav,body));
 }

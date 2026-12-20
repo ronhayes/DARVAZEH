@@ -60,7 +60,7 @@ impl App {
             .flat_map(|s| s.domains.iter().map(|d| format!("domain:{d}")))
             .collect();
         let exists = |s: &str| std::path::Path::new(s).exists();
-        json!({"version":crate::VERSION,"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
+        json!({"version":crate::VERSION,"update":update_status(),"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
         "live":self.eng.snapshot(),"conns":self.count.load(Ordering::Relaxed),
         "host":{"hostname":std::env::var("COMPUTERNAME").or_else(|_|std::fs::read_to_string("/etc/hostname")).unwrap_or_default().trim(),"xui":exists("/usr/local/x-ui")||exists("/etc/x-ui/x-ui.db"),"neotunnel":exists("/etc/neotunnel")||exists("/usr/local/bin/neotunnel")},
         "snippet":{"outbound":{"tag":"darvazeh","protocol":"socks","settings":{"servers":[server]}},"rule":{"type":"field","outboundTag":"darvazeh","domain":domains}},
@@ -388,17 +388,30 @@ impl App {
                 return Ok(json!(true));
             }
             ("GET", ["release"]) => return release().await,
+            ("GET", ["release", "status"]) => return Ok(update_status()),
             ("POST", ["release"]) => {
                 static LOCK: Mutex<()> = Mutex::const_new(());
-                let _lock = LOCK.try_lock().map_err(|_| "نصب در حال انجام است")?;
-                let info = release().await?;
-                if info["Install"] != true || info["New"] != true || info["Tag"] != v["Tag"] {
-                    return Err("نصب نسخه ممکن نیست".into());
+                let lock = LOCK.try_lock().map_err(|_| "نصب در حال انجام است")?;
+                let tag = text(&v, "Tag").to_owned();
+                semver::Version::parse(tag.strip_prefix('v').ok_or("invalid release tag")?)
+                    .map_err(|_| "invalid release tag")?;
+                *UPDATE.lock().unwrap() = Some(Update {
+                    tag: tag.clone(), phase: "check", ..Default::default()
+                });
+                // The browser can leave the page without interrupting the replacement.
+                let job = tokio::spawn(async move {
+                    let _guard = lock;
+                    let result = run_update(&tag).await;
+                    if let Err(message) = &result {
+                        if let Some(state) = UPDATE.lock().unwrap().as_mut() {
+                            state.error = message.clone();
+                        }
+                    }
+                    result
+                });
+                if v["Background"] != true {
+                    job.await.map_err(|e| e.to_string())??;
                 }
-                #[cfg(target_os = "linux")]
-                install(text(&info, "Tag"))
-                    .await
-                    .map_err(|e| e.to_string())?;
                 return Ok(json!(true));
             }
             _ => {
@@ -599,6 +612,42 @@ fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Resu
     }
     Ok(())
 }
+#[derive(Default, serde::Serialize)]
+struct Update {
+    tag: String,
+    phase: &'static str,
+    received: usize,
+    total: Option<u64>,
+    error: String,
+}
+static UPDATE: std::sync::Mutex<Option<Update>> = std::sync::Mutex::new(None);
+
+fn update_status() -> Value {
+    let state = UPDATE.lock().unwrap();
+    let mut data = match state.as_ref() {
+        Some(progress) => json!(progress),
+        None => json!({"phase":"idle"}),
+    };
+    data["version"] = json!(crate::VERSION);
+    data
+}
+
+fn progress(phase: &'static str) {
+    if let Some(state) = UPDATE.lock().unwrap().as_mut() {
+        state.phase = phase;
+    }
+}
+
+async fn run_update(tag: &str) -> Result<(), String> {
+    let info = release().await?;
+    if info["Install"] != true || info["New"] != true || info["Tag"] != tag {
+        return Err("نصب نسخه ممکن نیست؛ انتشار جدید را دوباره بررسی کنید.".into());
+    }
+    #[cfg(target_os = "linux")]
+    install(tag).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 async fn release() -> Result<Value, String> {
     let repo = std::env::var("DARVAZEH_REPO").unwrap_or_default();
     if !regex::Regex::new(r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
@@ -628,16 +677,27 @@ async fn release() -> Result<Value, String> {
     )
 }
 pub(crate) async fn download(url: &str, max: usize) -> anyhow::Result<Vec<u8>> {
+    download_file(url, max, false).await
+}
+
+async fn download_file(url: &str, max: usize, track: bool) -> anyhow::Result<Vec<u8>> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(120))
         .user_agent("darvazeh")
         .build()?;
     let mut resp = client.get(url).send().await?.error_for_status()?;
+    let total = resp.content_length();
     let mut data = vec![];
     while let Some(b) = resp.chunk().await? {
         anyhow::ensure!(data.len() + b.len() <= max, "اندازهٔ فایل معتبر نیست");
-        data.extend_from_slice(&b)
+        data.extend_from_slice(&b);
+        if track {
+            if let Some(state) = UPDATE.lock().unwrap().as_mut() {
+                state.received = data.len();
+                state.total = total;
+            }
+        }
     }
     anyhow::ensure!(!data.is_empty(), "اندازهٔ فایل معتبر نیست");
     Ok(data)
@@ -654,13 +714,17 @@ async fn install(tag: &str) -> anyhow::Result<()> {
         _ => anyhow::bail!("unsupported architecture"),
     };
     let name = format!("darvazeh-linux-{arch}");
+    progress("manifest");
     let sums = String::from_utf8(download(&format!("{base}SHA256SUMS"), 1 << 20).await?)?;
-    let data = download(&format!("{base}{name}"), 160 << 20).await?;
+    progress("download");
+    let data = download_file(&format!("{base}{name}"), 160 << 20, true).await?;
+    progress("verify");
     let expected = format!("{:x}  {name}", sha2::Sha256::digest(&data));
     anyhow::ensure!(
         sums.lines().any(|line| line == expected),
         "کنترل SHA256 ناموفق بود"
     );
+    progress("install");
     let tmp = format!("/usr/local/bin/.darvazeh-{}", config::random_string(18));
     let mut f = std::fs::OpenOptions::new()
         .create_new(true)
@@ -669,10 +733,22 @@ async fn install(tag: &str) -> anyhow::Result<()> {
         .open(&tmp)?;
     let result = f.write_all(&data).and_then(|_| f.sync_all());
     drop(f);
-    if let Err(err) = result.and_then(|_| std::fs::rename(&tmp, "/usr/local/bin/darvazeh")) {
-        let _ = std::fs::remove_file(tmp);
-        return Err(err.into());
+    let staged = async {
+        result?;
+        let check = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new(&tmp).arg("version").kill_on_drop(true).output(),
+        ).await??;
+        anyhow::ensure!(check.status.success() && String::from_utf8_lossy(&check.stdout).trim() == tag,
+            "نسخهٔ فایل دریافتی درست نیست");
+        std::fs::rename(&tmp, "/usr/local/bin/darvazeh")?;
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    if staged.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        staged?;
     }
+    progress("restart");
     anyhow::ensure!(
         tokio::process::Command::new("systemctl")
             .args(["--no-block", "restart", "darvazeh.service"])

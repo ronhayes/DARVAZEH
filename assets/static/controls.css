@@ -1,4 +1,19 @@
 #check-now[hidden],.control-page [hidden]{display:none}
+#release-banner:not([hidden]) {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;
+  margin-bottom:20px;padding:12px 18px;border:3px double #c49857;border-radius:12px;
+  background:linear-gradient(105deg,#0c3437,#195250);color:#fff0cf;line-height:1.8}
+#release-banner strong::before {content:"◆";margin-inline-end:10px;color:#ffd48c}
+#release-banner .pill {background:var(--gold-fill);color:#193331;border:0}
+#release-body {overflow-wrap:anywhere}
+#release-body a {color:var(--gilt)}
+#release-progress {padding:16px;background:var(--tile);border:1px solid var(--card-edge);border-radius:12px}
+#release-progress progress {display:block;accent-color:var(--ok);width:100%;height:14px;margin:12px 0}
+#release-progress ol {list-style:none;margin:12px 0 0;padding:0}
+#release-progress li {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--line);font-size:.9rem}
+#release-progress [data-state=pending] {color:var(--muted)}
+#release-progress [data-state=active] {font-weight:750;color:var(--gilt)}
+#release-progress [data-state=done] small {color:var(--ok)}
+#release-progress [data-state=error] {color:var(--geo)}
 .control-page {overflow-wrap:anywhere;line-height:1.85}
 .control-layout {display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;align-items:start}
 .control-nav {display:grid;gap:4px;background:var(--card);border:1px solid var(--card-edge);padding:8px;border-radius:14px}
