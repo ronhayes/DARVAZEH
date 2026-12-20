@@ -1,0 +1,152 @@
+"use strict";
+
+function routeIcon(key){
+  const paths={
+    rules:"M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
+    paths:"M3 5h5c5 0 3 14 8 14h5m-4-4 4 4-4 4M3 19h4c2 0 3-2 4-4m2-6c1-2 2-4 4-4h4m-4-4 4 4-4 4",
+    layers:"m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5",
+    test:"M2 12h5l3-9 4 18 3-9h5",
+    dns:"M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20",
+    stats:"M3 3v18h18M8 16v-4M13 16V5M18 16V9"
+  };
+  return s("svg",{viewBox:"0 0 24 24",width:22,height:22,fill:"none",stroke:"currentColor",
+    "stroke-width":1.7,"stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"},s("path",{d:paths[key]}));
+}
+
+function routeMetric(label,value){
+  return h("div",{},h("small",{},label),h("b",{},value));
+}
+
+function serviceRoutes(){
+  const rows=h("div",{class:"path-register"});
+  let signature="";
+  function refresh(){
+    const enabled=S.services.filter(sv=>sv.enabled);
+    const next=JSON.stringify(enabled.map(sv=>{
+      const l=liveSvc(sv.id),x=liveExit(l.exit);
+      return [sv,l,exitOf(l.exit)?.name,x.up,x.trace?.ip];
+    }));
+    if(signature===next)return;
+    signature=next;
+    fill(rows,enabled.length?enabled.map(sv=>{
+      const l=liveSvc(sv.id),x=exitOf(l.exit);
+      return h("div",{class:"path-record"},
+        h("div",{class:"path-brand"},serviceLogo(sv),h("div",{},h("bdi",{},sv.name),h("small",{},ltr(sv.domains[0])))),
+        h("span",{class:"path-link","data-ok":String(l.state==="ok")},l.reason||"در حال بررسی"),
+        h("div",{class:"path-brand"},x?gatewayLogo(x.kind):null,h("div",{},h("bdi",{},x?.name||"بدون مسیر"),
+          l.state==="ok"?measuredIP(l.exit):h("small",{},stateWord(sv.id,l.state)||"نامشخص"))),
+        netButton("تنظیم اولویت",()=>openPriority(sv)));
+    }):netNote("سرویسی روشن نیست."));
+  }
+  refresh();
+  return {node:netCard("مسیرهای فعال سرویس‌ها",
+    netNote("انتخاب سراسری سرویس‌ها پیش از اعمال قوانین پورت. تغییر اولویت از همین بخش بلافاصله ذخیره می‌شود."),rows,
+    netButton("مدیریت همهٔ سرویس‌ها",()=>location.hash="#services")),refresh};
+}
+
+function batchTester(id,profile){
+  const input=netText("","example.com\n1.1.1.1",4);
+  const protocol=netSelect([["tcp","TCP"],["udp","UDP"]]);
+  const port=netInput("443","","number");
+  const output=netOutput();
+  let serial=0;
+  function invalidate(){serial++;run.disabled=false;output.replaceChildren();}
+  const run=netButton("بررسی گروهی",async()=>{
+    const hosts=[...new Set(input.value.split(/\s+/).filter(Boolean))];
+    if(!hosts.length || hosts.length>30 || !Number.isInteger(+port.value) || +port.value<1 || +port.value>65535){
+      output.textContent="۱ تا ۳۰ مقصد و پورت بین ۱ و ۶۵۵۳۵ وارد کنید.";
+      return;
+    }
+    const token=++serial;
+    run.disabled=true;
+    const progress=h("b");
+    const list=h("div",{class:"batch-rows"});
+    fill(output,progress,list);
+    let changed=0,failed=0;
+    for(const [i,host] of hosts.entries()){
+      if(token!==serial || !output.isConnected)return;
+      progress.textContent=`بررسی ${fa(i+1)} از ${fa(hosts.length)}`;
+      const q={Listener:id,Host:host,Network:protocol.value,Port:+port.value};
+      const row=h("div",{},ltr(host));
+      try{
+        const [a,b]=await Promise.all([api("POST","routing/test",q),api("POST","routing/preview",{...q,Profile:profile})]);
+        if(a.Target!==b.Target){changed++;row.className="changed";}
+        row.append(h("span",{},"فعلی: ",routeName(a.Target)),h("b",{},"پیشنهادی: ",routeName(b.Target)),
+          h("small",{},b.Index?`قانون ${fa(b.Index)} · `:"",b.Reason));
+      }catch(e){failed++;row.append(h("span",{class:"bad"},e.message));}
+      list.append(row);
+    }
+    if(token===serial){
+      progress.textContent=`${fa(hosts.length)} مقصد · ${fa(changed)} تغییر خروجی · ${fa(failed)} خطا`;
+      run.disabled=false;
+    }
+  },true);
+  const populate=netButton("درج سرویس‌های روشن",()=>{
+    input.value=S.services.filter(sv=>sv.enabled).map(sv=>sv.domains[0]).slice(0,30).join("\n");
+    invalidate();
+  });
+  const node=netCard("آزمایش گروهی",netField("دامنه یا IP · حداکثر ۳۰ مقصد با DNS ذخیره‌شده",input),
+    h("div",{class:"row2"},netField("شبکه",protocol),netField("پورت",port)),netRow(run,populate),output);
+  node.oninput=invalidate;
+  return {node,invalidate};
+}
+
+function routeMeters(id,initial){
+  const body=h("div",{class:"route-meters"});
+  const status=netOutput();
+  let busy=false;
+  function draw(data){
+    const rules=(id?data.config.Extra.find(x=>x.ID===id)?.Profile:data.config.Main)?.Rules||[];
+    const stats=data.traffic[id]||[];
+    const max=Math.max(1,...stats.map(x=>x.Bytes));
+    fill(body,rules.length?rules.map((r,i)=>{
+      const m=stats[i]||{Connections:0,Bytes:0};
+      return h("div",{},h("b",{},fa(i+1)+". "+r.Name),h("span",{},routeName(r.Target)),
+        h("span",{},fa(m.Connections)+" اتصال"),h("span",{},fa(m.Bytes)+" بایت"),
+        h("progress",{max,value:m.Bytes,"aria-label":"حجم نسبی "+r.Name}));
+    }):netNote("هنوز قانونی برای این پورت ذخیره نشده است."));
+  }
+  async function refresh(){
+    if(busy)return;
+    busy=true;
+    try{draw(await api("GET","routing"));status.textContent="به‌روزرسانی: "+new Date().toLocaleTimeString("fa-IR");}
+    catch(e){status.textContent=e.message;}
+    finally{busy=false;}
+  }
+  draw(initial);
+  return {node:netCard("ترافیک قوانین ذخیره‌شده",netNote("اتصال‌ها و حجم عبوری هر قانون از شروع برنامه، به تفکیک پورت. طول هر نوار نسبت به پرمصرف‌ترین قانون است."),
+    body,netRow(netButton("تازه‌سازی",refresh),status)),refresh};
+}
+
+function ruleFiles(profile,redraw){
+  const output=netOutput();
+  const file=h("input",{type:"file",accept:".json,application/json",hidden:true});
+  const download=netButton("دریافت JSON",()=>{
+    const link=h("a",{download:"darvazeh-rules.json",href:URL.createObjectURL(new Blob(
+      [JSON.stringify(profile.Rules,null,2)],{type:"application/json"}))});
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  });
+  file.onchange=async()=>{
+    const source=file.files[0];file.value="";
+    if(!source)return;
+    try{
+      if(source.size>256*1024)throw Error("حجم فایل بیش از ۲۵۶ کیلوبایت است.");
+      const items=JSON.parse(await source.text());
+      const fields=["Name","Domains","IPs","Ports","Target","Network","Disabled","Torrent"];
+      const invalid=r=>!r || typeof r!=="object" || !r.Name || !r.Target ||
+        Object.entries(r).some(([key,v])=>!fields.includes(key)||typeof v!==(["Disabled","Torrent"].includes(key)?"boolean":"string")) ||
+        !targets().some(([id])=>id===r.Target) || !["","tcp","udp"].includes(r.Network??"");
+      if(!Array.isArray(items)||!items.length||items.length>300||items.some(invalid))
+        throw Error("ساختار قوانین یا شناسهٔ خروجی معتبر نیست. حداکثر ۳۰۰ قانون مجاز است.");
+      if(!confirm(`${fa(items.length)} قانون به انتهای پیش‌نویس اضافه شود؟`))return;
+      profile.Rules.push(...items);
+      redraw();
+      output.textContent="قوانین به پیش‌نویس اضافه شدند. پیش از اعمال، مسیرها را بررسی کنید.";
+      output.dispatchEvent(new Event("rulesimported",{bubbles:true}));
+    }catch(e){output.textContent=e instanceof SyntaxError?"فایل JSON معتبر نیست.":e.message;}
+  };
+  return h("details",{class:"net-detail"},h("summary",{},"ورود و خروج قوانین"),
+    netNote("فقط قوانین دستی همین پورت منتقل می‌شوند. فایل شامل رمزها، DNS و تنظیمات پروکسی نیست."),
+    netRow(download,netButton("افزودن از فایل",()=>file.click()),file),output);
+}

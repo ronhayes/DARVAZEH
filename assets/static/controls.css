@@ -1,0 +1,52 @@
+#check-now[hidden],.control-page [hidden]{display:none}
+.control-page {overflow-wrap:anywhere;line-height:1.85}
+.control-layout {display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;align-items:start}
+.control-nav {display:grid;gap:4px;background:var(--card);border:1px solid var(--card-edge);padding:8px;border-radius:14px}
+.control-nav button {display:flex;align-items:center;gap:12px;background:none;border:0;border-radius:9px;color:var(--ink);text-align:start;font:inherit;font-weight:600;cursor:pointer;padding:12px}
+.control-nav svg {flex:none;color:var(--gilt)}
+.control-nav button:hover {background:var(--tile)}
+.control-nav button[aria-pressed=true] {background:var(--enamel);color:#fff4da}
+.control-nav button[aria-pressed=true] svg {color:#ffda91}
+.control-nav button:focus-visible,.control-page summary:focus-visible {outline:3px solid var(--gilt)}
+.control-body .net-panel,.control-body .form,.control-body .card-title {margin:0}
+.control-body .net-card {padding:clamp(16px,2.3vw,34px);border-radius:14px;border:1px solid var(--card-edge);background:var(--card);gap:18px}
+.control-body .card-title {padding-bottom:12px;border-bottom:1px solid var(--line)}
+.control-body :is(.field,.row2,.seg,.stack,.net-row,.form,.net-port,.net-port b) {min-width:0}
+.control-body :is(.muted,.field small,.toggle-row small) {font-size:.88rem;line-height:1.95;color:var(--muted);margin:0}
+.control-body .field small {font-weight:400}
+.control-body .toggle-row {padding:16px;border-radius:10px}
+.control-body .toggle-row b {font-weight:700}
+.control-body .form>.field:has(input[type=number]) {display:grid;grid-template-columns:1fr minmax(96px,23%);align-items:center}
+.control-body .field small {grid-column:1/-1}
+.control-body .seg span {height:auto;min-height:48px}
+.control-body .pill {white-space:normal;justify-self:start}
+.connect-banner {display:flex;align-items:center;justify-content:space-between;position:relative;isolation:isolate;overflow:hidden;
+  background:linear-gradient(100deg,#092c30,#174c4a);color:#fff0d0;border:4px double #bc9962;border-radius:15px;margin-bottom:20px;padding:24px clamp(18px,3vw,44px)}
+.connect-banner>svg {position:absolute;left:0;top:0;height:100%;width:auto;z-index:-1;mask-image:linear-gradient(90deg,#000 48%,transparent)}
+.connect-address {display:block;color:#ffd992;font:650 clamp(1.55rem,3.4vw,2.7rem)/1.5 monospace;text-align:right;margin:4px 0 14px;user-select:all}
+.connect-banner .pill:not(.dark) {background:#12383a;color:#fff0ce;border:1px solid #c0a26f}
+.connect-banner .pill:not(.dark):hover {background:#205455}
+.connect-banner small {display:block;margin-top:10px}
+.guide-steps {list-style:none;padding:0;margin:0;counter-reset:step}
+.guide-steps li {display:grid;grid-template-columns:34px minmax(0,1fr);gap:14px;counter-increment:step;padding:14px 0;align-items:start}
+.guide-steps li+li {border-top:1px solid var(--line)}
+.guide-steps li:before {content:counter(step,persian);display:grid;place-items:center;aspect-ratio:1;color:var(--gilt);border:1px solid var(--card-edge);background:var(--tile);border-radius:50%;font-weight:bold}
+.guide-steps .pill {display:flex;margin-top:10px}
+.guide-tip {margin:0;background:var(--tile);padding:12px 16px;border-inline-start:3px solid var(--gilt);font-size:.9rem}
+.public-warning {border-color:var(--geo)}
+.command-box {background:#092c30;color:#fff0ce;border-radius:10px;padding:14px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px}
+.command-box code {text-align:left;user-select:all;font-size:.92rem}
+@media(max-width:900px){
+  .control-layout {grid-template-columns:minmax(0,1fr);gap:14px}
+  .control-nav {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .connect-banner>svg {opacity:.35}
+}
+@media(max-width:600px){
+  .control-nav button {font-size:.81rem;padding:8px 5px;gap:6px;min-height:44px}
+  .control-nav svg {width:17px}
+  .control-body .row2 {grid-template-columns:minmax(0,1fr)}
+  .connect-banner {padding:16px}
+  .connect-banner>svg {opacity:.12}
+  .connect-banner .pill {font-size:.8rem;padding-inline:10px}
+  .guide-steps li {grid-template-columns:28px minmax(0,1fr);gap:9px;font-size:.9rem}
+}

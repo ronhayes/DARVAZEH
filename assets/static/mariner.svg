@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 394.4" fill="none" stroke="#653c1c">
+ <defs>
+  <g id="point"><path d="M0-55L7-7 0 0-7-7Z" fill="#ffe7af"/><path d="M0-55L7-7 0 0Z" fill="#714122"/></g>
+  <g id="cross"><use href="#point"/><use href="#point" transform="rotate(90)"/><use href="#point" transform="rotate(180)"/><use href="#point" transform="rotate(270)"/></g>
+  <path id="wave" d="M0 0q6 5 12 0 6 5 12 0 6 5 12 0 6 5 12 0"/>
+ </defs>
+ <g opacity=".29" stroke-width=".8">
+  <path d="M105 270L0 165M105 270L375 0M105 270L721 0M105 270L1000 270M105 270L0 375M105 270L392 394M105 270L105 0M105 270L105 394M105 270L229 394M105 270L0 270M105 270L0 222M105 270L0 318M105 270L0 17M105 270L53 394M105 270L157 394M105 270L217 0"/>
+  <path d="M0 233H1000M0 168H1000M0 298H1000" stroke-dasharray="6 3"/>
+ </g>
+ <g transform="translate(105 270)">
+  <circle r="39" fill="#ebd49f"/><circle r="36" stroke-width="4" stroke-dasharray="1 3.04"/>
+  <circle r="31"/><circle r="27" stroke="#914a29" stroke-width="2"/>
+  <use href="#cross" transform="rotate(45) scale(.76)"/><use href="#cross"/>
+  <circle r="6" fill="#b76b38"/><circle r="3" fill="#f8e3a8"/>
+  <path d="M0-54Q-13-63 0-74Q13-63 0-54ZM0-54Q-15-51-13-61L0-54 13-61Q15-51 0-54" fill="#854426"/>
+ </g>
+ <g transform="translate(414 296)" stroke-linejoin="round" stroke-width="1.4">
+  <path d="M-31 7Q-9 14 31 3L21 17Q0 22-22 17Z" fill="#996331"/>
+  <path d="M-25 11Q0 18 24 9" stroke="#ffdea0"/>
+  <path d="M0 9V-37M-20 9V-22M16 7V-28M-32 6L0-33 32 4M-38 3L-23 12"/>
+  <path d="M0-37L-17-34 0-30Z" fill="#a04c29"/>
+  <path d="M-12-26H11Q5-10 13 0H-12Q-18-12-12-26ZM-29-16H-18L-15 4H-28Q-31-6-29-16ZM12-20H27Q22-7 28 0L16 2Z" fill="#fff0c9"/>
+  <path d="M-3-20v13m-5-8H2" stroke="#95462a" stroke-width="2.4"/>
+  <use href="#wave" x="-32" y="20"/><use href="#wave" x="-12" y="24"/>
+ </g>
+ <g opacity=".46"><use href="#wave" x="672" y="319"/><use href="#wave" x="690" y="325"/><use href="#wave" x="41" y="130"/><use href="#wave" x="30" y="124"/><use href="#wave" x="924" y="195"/><use href="#wave" x="937" y="201"/></g>
+</svg>

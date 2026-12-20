@@ -1,0 +1,16 @@
+data/
+/darvazeh
+/darvazeh.exe
+dist/
+/target/
+/.env*
+*.key
+*.pem
+*.crt
+*.sock
+*.log
+*.bak
+config.json
+probes.json
+state.json
+release.env

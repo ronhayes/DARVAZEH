@@ -1,0 +1,685 @@
+use crate::{
+    config::{self, Config, Store},
+    engine::Engine,
+    policy,
+    proxy::Group,
+};
+use axum::{
+    body::Bytes,
+    extract::{Extension, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use hmac::{Hmac, Mac};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+use subtle::ConstantTimeEq;
+use tokio::sync::Mutex;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "assets/static/"]
+struct Assets;
+pub struct App {
+    store: Arc<Store>,
+    eng: Arc<Engine>,
+    group: Mutex<Group>,
+    count: Arc<AtomicUsize>,
+    fails: Mutex<HashMap<IpAddr, Vec<i64>>>,
+}
+#[derive(Clone, Copy)]
+pub struct Peer(pub IpAddr, pub bool, pub bool);
+impl App {
+    pub fn router(store: Arc<Store>, eng: Arc<Engine>, group: Group) -> Router {
+        Router::new().fallback(handle).with_state(Arc::new(Self {
+            store,
+            eng,
+            count: group.count.clone(),
+            group: Mutex::new(group),
+            fails: Mutex::default(),
+        }))
+    }
+    fn state(&self, c: &Config) -> Value {
+        let exits:Vec<_>=c.exits.iter().map(|x|json!({"id":x.id,"kind":x.kind,"name":x.name,"enabled":x.enabled,"address":x.address,"user":x.user,"region":x.region,"has_pass":!x.pass.is_empty(),"has_key":!x.key.is_empty(),"license":!x.license.is_empty(),"plus":x.account.as_ref().is_some_and(|a|a.plus)})).collect();
+        let mut server = json!({"address":"127.0.0.1","port":c.proxy.port});
+        if !c.proxy.user.is_empty() {
+            server["users"] = json!([{"user":c.proxy.user,"pass":c.proxy.pass}])
+        }
+        let domains: Vec<_> = c
+            .services
+            .iter()
+            .filter(|s| s.enabled)
+            .flat_map(|s| s.domains.iter().map(|d| format!("domain:{d}")))
+            .collect();
+        let exists = |s: &str| std::path::Path::new(s).exists();
+        json!({"version":crate::VERSION,"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
+        "live":self.eng.snapshot(),"conns":self.count.load(Ordering::Relaxed),
+        "host":{"hostname":std::env::var("COMPUTERNAME").or_else(|_|std::fs::read_to_string("/etc/hostname")).unwrap_or_default().trim(),"xui":exists("/usr/local/x-ui")||exists("/etc/x-ui/x-ui.db"),"neotunnel":exists("/etc/neotunnel")||exists("/usr/local/bin/neotunnel")},
+        "snippet":{"outbound":{"tag":"darvazeh","protocol":"socks","settings":{"servers":[server]}},"rule":{"type":"field","outboundTag":"darvazeh","domain":domains}},
+        "addons":{
+            "opera":crate::addons::ready(self.eng.data_dir(),c,config::OPERA),
+            "psiphon":crate::addons::ready(self.eng.data_dir(),c,config::PSIPHON),
+            "hola":crate::addons::ready(self.eng.data_dir(),c,config::HOLA)
+        },
+        "choices":{"opera":crate::opera::REGIONS,"psiphon":crate::psiphon::COUNTRIES},
+        "settings":{"check_minutes":c.check_minutes,"same_country":c.same_country,"auto_rotate":c.auto_rotate,"rotate_hourly":c.rotate_hourly,"other":c.other}})
+    }
+    fn network(&self, c: &Config) -> Value {
+        let mut t = json!({"":self.eng.traffic("",&c.network.main.rules)});
+        for x in &c.network.extra {
+            t[&x.id] = json!(self.eng.traffic(&x.id, &x.profile.rules))
+        }
+        json!({"traffic":t,"config":c.network,"categories":policy::categories()})
+    }
+    fn status(&self, c: &Config) -> Value {
+        let live = self.eng.snapshot();
+        let exits:Vec<_>=live.exits.iter().filter_map(|v|c.exit(&v.id).map(|x|json!({"id":x.id,"kind":x.kind,"name":x.name,"up":v.up,"ip":v.trace.ip,"country":v.trace.country,"ms":v.trace.ms}))).collect();
+        let services:Vec<_>=live.services.iter().filter_map(|v|c.service(&v.id).filter(|s|s.enabled).map(|s|json!({"id":s.id,"name":s.name,"state":v.state,"exit":c.exit(&v.exit).map(|x|x.name.as_str()).unwrap_or("")}))).collect();
+        json!({"version":crate::VERSION,"panel":format!(":{}/{}/",c.panel.port,c.panel.path),"proxy":format!("{}:{}",c.proxy.listen,c.proxy.port),"last_run":live.last_run,"services":services,"exits":exits})
+    }
+}
+fn sign(key: &str, exp: i64) -> String {
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(exp.to_string().as_bytes());
+    format!("{exp}.{}", hex::encode(mac.finalize().into_bytes()))
+}
+fn error(n: u16, msg: &str) -> Response {
+    (StatusCode::from_u16(n).unwrap(), Json(json!({"error":msg}))).into_response()
+}
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+async fn handle(
+    State(a): State<Arc<App>>,
+    Extension(Peer(ip, tls, local)): Extension<Peer>,
+    method: Method,
+    uri: Uri,
+    h: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let c = a.store.get();
+    let panel = &c.panel;
+    let base = format!("/{}", panel.path);
+    let path = uri.path();
+    if !local && path == base {
+        return axum::response::Redirect::temporary(&format!("{base}/")).into_response();
+    }
+    let Some(path) = (if local {
+        path.strip_prefix("/v1/")
+    } else {
+        path.strip_prefix(&format!("{base}/"))
+    }) else {
+        return error(404, "");
+    };
+    let path = if local {
+        path.strip_prefix("panel/").unwrap_or(path)
+    } else {
+        path
+    };
+    if local && path == "status" {
+        return Json(a.status(&c)).into_response();
+    }
+    if local && path == "check" && method == Method::POST {
+        a.eng.check_now();
+        return Json(json!({"ok":true})).into_response();
+    }
+    if local && path == "rotate" && method == Method::POST {
+        let id = uri
+            .query()
+            .unwrap_or("")
+            .strip_prefix("exit=")
+            .unwrap_or("");
+        return match a.eng.rotate_manual(id).await {
+            Ok(()) => Json(json!({"ok":true})).into_response(),
+            Err(e) => error(502, &e),
+        };
+    }
+    let Some(api) = path.strip_prefix("api/") else {
+        if method != Method::GET && method != Method::HEAD {
+            return error(405, "");
+        }
+        let file = if path.is_empty() {
+            "index.html"
+        } else if local {
+            path.strip_prefix("assets/").unwrap_or(path)
+        } else {
+            path
+        };
+        let Some(data) = Assets::get(file) else {
+            return error(404, "");
+        };
+        return (
+            [
+                (
+                    "content-type",
+                    mime_guess::from_path(file).first_or_octet_stream().as_ref(),
+                ),
+                ("x-frame-options", "DENY"),
+                ("x-content-type-options", "nosniff"),
+                ("referrer-policy", "no-referrer"),
+            ],
+            data.data.into_owned(),
+        )
+            .into_response();
+    };
+    let now = chrono::Utc::now().timestamp();
+    let input: Value = if body.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(_) => return error(400, "درخواست نامعتبر"),
+        }
+    };
+    if method == Method::POST && matches!(api, "login" | "logout") {
+        let mut cookie = format!("darvazeh=; Max-Age=0; Path={base}; HttpOnly; SameSite=Strict");
+        if api == "login" {
+            let mut fails = a.fails.lock().await;
+            fails.retain(|_, f| {
+                f.retain(|t| *t > now - 900);
+                !f.is_empty()
+            });
+            let list = fails.entry(ip).or_default();
+            if list.len() >= 8 {
+                return error(
+                    429,
+                    "تلاش‌های ناموفق زیاد بود؛ ۱۵ دقیقه‌ی دیگر دوباره امتحان کنید",
+                );
+            }
+            if !panel.check_password(text(&input, "user"), text(&input, "pass")) {
+                list.push(now);
+                drop(fails);
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                return error(401, "نام کاربری یا رمز درست نیست");
+            }
+            cookie = format!(
+                "darvazeh={}; Max-Age=604800; Path={base}; HttpOnly; SameSite=Strict",
+                sign(&panel.key, now + 604800)
+            );
+        }
+        if tls {
+            cookie.push_str("; Secure")
+        }
+        return ([("set-cookie", cookie)], Json(json!({"ok":true}))).into_response();
+    }
+    if !local {
+        let token = h
+            .get("cookie")
+            .and_then(|x| x.to_str().ok())
+            .and_then(|s| {
+                s.split(';')
+                    .find_map(|t| t.trim().strip_prefix("darvazeh="))
+            })
+            .unwrap_or("");
+        let exp = token
+            .split('.')
+            .next()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if exp < now || !bool::from(token.as_bytes().ct_eq(sign(&panel.key, exp).as_bytes())) {
+            return error(401, "وارد نشده‌اید");
+        }
+        if method != Method::GET && !h.get("x-darvazeh").is_some_and(|v| v == "1") {
+            return error(403, "bad request origin");
+        }
+    }
+    if method == Method::GET {
+        if let Some(name) = api.strip_prefix("routing/files/") {
+            let Some(b) = policy::file(name) else {
+                return error(404, "");
+            };
+            return (
+                [
+                    ("content-type", "application/octet-stream".to_string()),
+                    (
+                        "content-disposition",
+                        format!("attachment; filename=darvazeh-{name}"),
+                    ),
+                ],
+                b,
+            )
+                .into_response();
+        }
+    }
+    let mut res = match a.api(method.as_str(), api, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => error(
+            if e.starts_with("تنظیمات تغییر") {
+                409
+            } else {
+                400
+            },
+            &e,
+        ),
+    };
+    res.headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    res
+}
+impl App {
+    async fn api(&self, m: &str, path: &str, v: Value) -> Result<Value, String> {
+        let e = &self.eng;
+        let parts = path.split('/').collect::<Vec<_>>();
+        let ok = json!({"ok":true});
+        match (m, parts.as_slice()) {
+            ("GET", ["state"]) => return Ok(self.state(&self.store.get())),
+            ("GET", ["routing"]) => return Ok(self.network(&self.store.get())),
+            ("POST", ["check"]) => e.check_now(),
+            ("POST", ["addons", kind, "install"]) => {
+                let cfg = self.store.get();
+                crate::addons::install(e.data_dir(), &cfg, kind).await?;
+                if cfg.exits.iter().any(|x| x.enabled && x.kind == *kind) {
+                    e.reload().await;
+                }
+            }
+            ("POST", ["exits", id, "rotate"]) => e.rotate_manual(id).await?,
+            ("POST", ["routing", "preview"]) => {
+                let profile = serde_json::from_value(v["Profile"].clone())
+                    .map_err(|_| "پیش‌نویس مسیر معتبر نیست")?;
+                let q = serde_json::from_value(v).map_err(|_| "مقصد نامعتبر")?;
+                let decision = tokio::time::timeout(Duration::from_secs(10), e.preview(&q, profile))
+                    .await
+                    .map_err(|_| "زمان بررسی مسیر تمام شد")??;
+                return Ok(json!(decision));
+            }
+            ("POST", ["routing", "test"]) => {
+                let q = serde_json::from_value(v).map_err(|_| "مقصد نامعتبر")?;
+                return Ok(json!(
+                    tokio::time::timeout(Duration::from_secs(10), e.decide(&q))
+                        .await
+                        .map_err(|_| "timeout")??
+                        .0
+                ));
+            }
+            ("POST", ["dns", "test"]) => {
+                let host = text(&v, "Host");
+                if host.is_empty() {
+                    return Err("دامنه نامعتبر".into());
+                }
+                let (a, r, err) = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    self.store.get().network.lookup(host),
+                )
+                .await
+                .map_err(|_| "timeout")?;
+                if let Some(x) = err {
+                    return Err(x);
+                }
+                return Ok(json!({"addresses":a,"resolver":r}));
+            }
+            ("POST", ["inspect"]) => {
+                return Ok(json!(tokio::time::timeout(
+                    Duration::from_secs(45),
+                    e.inspect(text(&v, "Service"), text(&v, "Exit"))
+                )
+                .await
+                .map_err(|_| "timeout")??))
+            }
+            ("PUT", ["routing" | "proxy"]) => {
+                let mut group = self.group.lock().await;
+                let old = self.store.get();
+                self.store.update(|c| {
+                    if path == "routing" {
+                        if c.network
+                            != serde_json::from_value::<policy::Config>(v["Previous"].clone())
+                                .map_err(|_| "درخواست نامعتبر")?
+                        {
+                            return Err("تنظیمات تغییر کرده است، صفحه را تازه کنید.".into());
+                        }
+                        c.network = serde_json::from_value(v["Config"].clone())
+                            .map_err(|_| "درخواست نامعتبر")?;
+                    } else {
+                        c.proxy = serde_json::from_value(v).map_err(|_| "درخواست نامعتبر")?;
+                        if !matches!(c.proxy.listen.as_str(), "127.0.0.1" | "0.0.0.0") {
+                            return Err("bad listen address".into());
+                        }
+                    }
+                    Ok(())
+                })?;
+                if let Err(err) = group.restart(&self.store.get(), e.clone()).await {
+                    self.store.update(|c| {
+                        c.network = old.network;
+                        c.proxy = old.proxy;
+                        Ok(())
+                    })?;
+                    group
+                        .restart(&self.store.get(), e.clone())
+                        .await
+                        .map_err(|x| x.to_string())?;
+                    return Err(format!("پورت باز نشد: {err}"));
+                }
+                if path == "routing" {
+                    return Ok(self.network(&self.store.get()));
+                }
+            }
+            ("PUT", ["password"]) => self.store.update(|c| {
+                if !c.panel.check_password(&c.panel.user, text(&v, "old")) {
+                    return Err("رمز فعلی درست نیست".into());
+                }
+                let user = text(&v, "user").trim();
+                let pass = text(&v, "new");
+                if pass.len() < 8 || user.is_empty() {
+                    return Err("رمز تازه حداقل ۸ حرف باشد".into());
+                }
+                c.panel.user = user.into();
+                c.panel.set_password(pass);
+                c.panel.key = config::random_string(32);
+                Ok(())
+            })?,
+            ("POST", ["routing", "install"]) => {
+                let dir = std::path::Path::new("/usr/local/x-ui/bin");
+                if !cfg!(unix) || !dir.is_dir() {
+                    return Err("مسیر نصب 3x-ui روی سرور پیدا نشد".into());
+                }
+                for name in ["geosite.dat", "geoip.dat"] {
+                    let tmp = dir.join(config::random_string(20));
+                    std::fs::write(&tmp, policy::file(name).unwrap())
+                        .and_then(|_| std::fs::rename(&tmp, dir.join(format!("darvazeh-{name}"))))
+                        .map_err(|e| e.to_string())?
+                }
+                return Ok(json!(true));
+            }
+            ("GET", ["release"]) => return release().await,
+            ("POST", ["release"]) => {
+                static LOCK: Mutex<()> = Mutex::const_new(());
+                let _lock = LOCK.try_lock().map_err(|_| "نصب در حال انجام است")?;
+                let info = release().await?;
+                if info["Install"] != true || info["New"] != true || info["Tag"] != v["Tag"] {
+                    return Err("نصب نسخه ممکن نیست".into());
+                }
+                #[cfg(target_os = "linux")]
+                install(text(&info, "Tag"))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(json!(true));
+            }
+            _ => {
+                if m == "POST" && path == "exits" {
+                    let kind = text(&v, "kind");
+                    if matches!(kind, config::PSIPHON | config::HOLA | config::OPERA)
+                        && !crate::addons::ready(e.data_dir(), &self.store.get(), kind)
+                    {
+                        return Err("ابتدا افزونهٔ این خروجی را نصب یا فعال کنید".into());
+                    }
+                }
+                let mut response = ok;
+                self.store
+                    .update(|c| edit(c, m, &parts, &v, &mut response))?;
+                if m == "PUT"
+                    && matches!(parts.as_slice(), ["services", _])
+                    && v.as_object().is_some_and(|o| {
+                        o.len() == 1 && (o.contains_key("pin") || o.contains_key("priority"))
+                    })
+                {
+                    e.refresh_selection();
+                    e.check_now();
+                    return Ok(response);
+                }
+                e.reload().await;
+                e.check_now();
+                return Ok(response);
+            }
+        }
+        Ok(ok)
+    }
+}
+fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Result<(), String> {
+    match (m, p) {
+        ("PUT", ["settings"]) => {
+            let n = v["check_minutes"].as_i64().unwrap_or(0);
+            let limit = v["rotate_hourly"].as_i64().unwrap_or(0);
+            if !(2..=720).contains(&n) {
+                return Err("فاصله‌ی تست باید بین ۲ تا ۷۲۰ دقیقه باشد".into());
+            }
+            if !(0..=30).contains(&limit) {
+                return Err("سقف IP تازه باید بین ۰ تا ۳۰ در ساعت باشد".into());
+            }
+            c.check_minutes = n;
+            if limit > 0 {
+                c.rotate_hourly = limit
+            }
+            c.same_country = v["same_country"] == true;
+            c.auto_rotate = v["auto_rotate"] == true;
+            c.other = text(v, "other").into();
+        }
+        ("POST", ["exits", id, "move"]) => {
+            let i = c
+                .exits
+                .iter()
+                .position(|x| x.id == *id)
+                .ok_or("exit not found")?;
+            let j = i
+                .checked_add_signed(v["dir"].as_i64().unwrap_or(0) as isize)
+                .filter(|j| *j < c.exits.len())
+                .ok_or("bad direction")?;
+            c.exits.swap(i, j)
+        }
+        ("DELETE", ["exits", id]) => {
+            if let Some(s) = c
+                .services
+                .iter()
+                .find(|s| s.priority.iter().any(|x| x == id))
+            {
+                return Err(format!(
+                    "ابتدا این خروجی را از فهرست اولویت {} بردارید",
+                    s.name
+                ));
+            }
+            c.exits.retain(|x| x.id != *id);
+            for s in &mut c.services {
+                if s.pin == *id {
+                    s.pin.clear()
+                }
+            }
+            if c.other == *id {
+                c.other.clear()
+            }
+        }
+        ("POST", ["exits"]) | ("PUT", ["exits", _]) => {
+            let x = if m == "POST" {
+                let kind = text(v, "kind");
+                if !config::kinds().contains(&kind) {
+                    return Err("نوع خروجی را انتخاب کنید".into());
+                }
+                let id = c.new_exit_id(kind);
+                *out = json!({"id":id});
+                c.exits.push(config::Exit {
+                    id,
+                    kind: kind.into(),
+                    enabled: true,
+                    ..Default::default()
+                });
+                c.exits.last_mut().unwrap()
+            } else {
+                c.exit_mut(p[1]).ok_or("exit not found")?
+            };
+            let old = x.address.clone();
+            for (k, d) in [
+                ("name", &mut x.name),
+                ("address", &mut x.address),
+                ("region", &mut x.region),
+                ("user", &mut x.user),
+                ("pass", &mut x.pass),
+            ] {
+                if let Some(s) = v[k].as_str() {
+                    *d = s.into()
+                }
+            }
+            x.name = x.name.trim().into();
+            if x.name.is_empty() {
+                x.name = x.kind.to_uppercase()
+            }
+            x.region = x.region.trim().to_uppercase();
+            if x.kind == "opera" && x.region.is_empty() {
+                x.region = "EU".into()
+            }
+            x.enabled = v["enabled"].as_bool().unwrap_or(x.enabled);
+            x.address = x.address.trim().into();
+            if x.address.contains("://") {
+                let u = url::Url::parse(&x.address).map_err(|_| "bad proxy URL")?;
+                x.address = config::join_host_port(
+                    u.host_str().ok_or("bad host")?,
+                    &u.port_or_known_default().ok_or("bad port")?.to_string(),
+                );
+                x.user = u.username().into();
+                x.pass = u.password().unwrap_or("").into()
+            }
+            if x.kind == "ssh" {
+                if !x.address.contains(':') && !x.address.is_empty() {
+                    x.address.push_str(":22")
+                }
+                if old != x.address {
+                    x.host_key.clear()
+                }
+                if !text(v, "key").trim().is_empty() {
+                    x.key = format!("{}\n", text(v, "key").trim())
+                }
+            }
+            if let Some(license) = v["license"].as_str() {
+                if x.license != license.trim() {
+                    x.license = license.trim().into();
+                    x.account = None
+                }
+            }
+        }
+        ("DELETE", ["services", id]) => {
+            if !c.service(id).is_some_and(|s| s.custom) {
+                return Err("سرویس پیش‌فرض حذف نمی‌شود".into());
+            }
+            c.services.retain(|s| s.id != *id)
+        }
+        ("POST", ["services"]) | ("PUT", ["services", _]) => {
+            let s = if m == "POST" {
+                let id = c.new_service_id(text(v, "name"));
+                *out = json!({"id":id});
+                c.services.push(config::Service {
+                    id,
+                    custom: true,
+                    enabled: true,
+                    ..Default::default()
+                });
+                c.services.last_mut().unwrap()
+            } else {
+                c.service_mut(p[1]).ok_or("service not found")?
+            };
+            if let Some(n) = v["name"].as_str() {
+                s.name = n.trim().into()
+            }
+            if let Some(order) = v.get("priority") {
+                if v.get("pin").is_some() {
+                    return Err("مسیر ثابت و فهرست اولویت را هم‌زمان انتخاب نکنید".into());
+                }
+                s.priority =
+                    serde_json::from_value(order.clone()).map_err(|_| "فهرست اولویت معتبر نیست")?;
+                s.pin.clear();
+            } else if let Some(pin) = v["pin"].as_str() {
+                s.pin = pin.into();
+                s.priority.clear();
+            }
+            s.enabled = v["enabled"].as_bool().unwrap_or(s.enabled);
+            if !v["domains"].is_null() {
+                s.domains = config::normalize_domains(
+                    &serde_json::from_value::<Vec<String>>(v["domains"].clone())
+                        .map_err(|_| "دامنه نامعتبر")?,
+                )?
+            }
+            if s.name.is_empty() || s.domains.is_empty() {
+                return Err("نام و دامنه را وارد کنید".into());
+            }
+        }
+        _ => return Err("درخواست نامعتبر".into()),
+    }
+    Ok(())
+}
+async fn release() -> Result<Value, String> {
+    let repo = std::env::var("DARVAZEH_REPO").unwrap_or_default();
+    if !regex::Regex::new(r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+        .unwrap()
+        .is_match(&repo)
+    {
+        return Ok(json!({"Tag":"","Notes":"","URL":"","New":false,"Install":false}));
+    }
+    let data = download(
+        &format!("https://api.github.com/repos/{repo}/releases/latest"),
+        2 << 20,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    let tag = text(&v, "tag_name");
+    let version = semver::Version::parse(tag.strip_prefix('v').ok_or("invalid release tag")?)
+        .map_err(|e| e.to_string())?;
+    let can_install = cfg!(target_os = "linux")
+        && std::env::var_os("INVOCATION_ID").is_some()
+        && std::env::current_exe()
+            .is_ok_and(|p| p == std::path::Path::new("/usr/local/bin/darvazeh"));
+    let newer = semver::Version::parse(crate::VERSION.trim_start_matches('v'))
+        .is_ok_and(|current| version > current);
+    Ok(
+        json!({"Tag":tag,"Notes":v["body"],"URL":format!("https://github.com/{repo}/releases/tag/{tag}"),"New":newer,"Install":can_install}),
+    )
+}
+pub(crate) async fn download(url: &str, max: usize) -> anyhow::Result<Vec<u8>> {
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(120))
+        .user_agent("darvazeh")
+        .build()?;
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    let mut data = vec![];
+    while let Some(b) = resp.chunk().await? {
+        anyhow::ensure!(data.len() + b.len() <= max, "اندازهٔ فایل معتبر نیست");
+        data.extend_from_slice(&b)
+    }
+    anyhow::ensure!(!data.is_empty(), "اندازهٔ فایل معتبر نیست");
+    Ok(data)
+}
+#[cfg(target_os = "linux")]
+async fn install(tag: &str) -> anyhow::Result<()> {
+    use sha2::Digest;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let repo = std::env::var("DARVAZEH_REPO")?;
+    let base = format!("https://github.com/{repo}/releases/download/{tag}/");
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => anyhow::bail!("unsupported architecture"),
+    };
+    let name = format!("darvazeh-linux-{arch}");
+    let sums = String::from_utf8(download(&format!("{base}SHA256SUMS"), 1 << 20).await?)?;
+    let data = download(&format!("{base}{name}"), 160 << 20).await?;
+    let expected = format!("{:x}  {name}", sha2::Sha256::digest(&data));
+    anyhow::ensure!(
+        sums.lines().any(|line| line == expected),
+        "کنترل SHA256 ناموفق بود"
+    );
+    let tmp = format!("/usr/local/bin/.darvazeh-{}", config::random_string(18));
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o755)
+        .open(&tmp)?;
+    let result = f.write_all(&data).and_then(|_| f.sync_all());
+    drop(f);
+    if let Err(err) = result.and_then(|_| std::fs::rename(&tmp, "/usr/local/bin/darvazeh")) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(err.into());
+    }
+    anyhow::ensure!(
+        tokio::process::Command::new("systemctl")
+            .args(["--no-block", "restart", "darvazeh.service"])
+            .status()
+            .await?
+            .success(),
+        "restart failed"
+    );
+    Ok(())
+}
