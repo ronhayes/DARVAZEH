@@ -25,7 +25,7 @@
   <section class="hero">
     <img src="art/shahrah.svg" alt="" width="800" height="360">
     <div>
-      <a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.0">نسخهٔ <bdi>v1.1.0</bdi> · لینوکس <bdi>amd64</bdi></a>
+      <a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.1">نسخهٔ <bdi>v1.1.1</bdi> · لینوکس <bdi>amd64</bdi></a>
       <h1>دروازه</h1>
       <strong>برای هر سرویس، یک مسیر مطمئن</strong>
       <p>خروجی‌های سرورتان را در یک پنل فارسی مدیریت کنید. برای هر سایت مسیر دلخواهتان را بچینید تا هنگام قطعی، دروازه به خروجی سالم بعدی برود.</p>
@@ -57,7 +57,7 @@
   <section id="install" class="install">
     <div><h2>نصب دروازه</h2>
       <p>روی سرور <bdi>Ubuntu / Debian</bdi> با معماری <bdi>x86_64</bdi>، دسترسی <bdi>sudo</bdi> و <bdi>systemd</bdi>، دستورها را از طریق SSH اجرا کنید. قبل از اجرای نصب‌کننده، <a href="https://github.com/ronhayes/DARVAZEH/blob/main/install.sh">متن آن</a> را بخوانید.</p>
-      <a href="https://github.com/ronhayes/DARVAZEH/releases/download/v1.1.0/darvazeh-linux-amd64">دریافت فایل اجرایی v1.1.0</a> · <a href="https://github.com/ronhayes/DARVAZEH/releases/download/v1.1.0/SHA256SUMS">SHA256SUMS</a>
+      <a id="binary" href="https://github.com/ronhayes/DARVAZEH/releases/latest/download/darvazeh-linux-amd64">دریافت فایل اجرایی آخرین نسخه</a> · <a href="https://github.com/ronhayes/DARVAZEH/releases/latest/download/SHA256SUMS">SHA256SUMS</a>
     </div>
     <div class="installer">
       <div class="methods" aria-label="روش نصب">
@@ -69,14 +69,14 @@ sudo bash install.sh</pre>
         <p>نصب‌کننده فایل اجرایی را با SHA256 بررسی می‌کند و سرویس را به راه می‌اندازد.</p>
       </div>
       <div class="method">
-        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.0/install.sh -o install.sh &amp;&amp;
-sudo bash install.sh --version v1.1.0</pre>
-        <p>این دستور نسخهٔ ۱.۱.۰ را نصب می‌کند، حتی اگر انتشار تازه‌تری موجود باشد.</p>
+        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.1/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh --version v1.1.1</pre>
+        <p>برای نصب نسخه‌ای دیگر، شمارهٔ نسخه را در هر دو خط تغییر دهید.</p>
       </div>
       <div class="method">
-        <pre>git clone --branch v1.1.0 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
+        <pre>git clone --branch v1.1.1 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
 cd DARVAZEH &amp;&amp;
-DARVAZEH_VERSION=v1.1.0 cargo build --release --locked &amp;&amp;
+DARVAZEH_VERSION=v1.1.1 cargo build --release --locked &amp;&amp;
 sudo bash install.sh --binary ./target/release/darvazeh</pre>
         <p>به Git، بستهٔ build-essential و نسخهٔ پایدار و به‌روز Rust و Cargo نیاز دارید.</p>
       </div>
@@ -204,7 +204,7 @@ sudo darvazeh start</pre>
           <details><summary>چرا با وجود خروجی سالم، اتصال مسدود است؟</summary><p>فهرست اولویت اختصاصی فقط از ورودی‌های خودش استفاده می‌کند. وضعیت آن‌ها، قانون مسدودسازی، حفاظت شبکه و تعارض احتمالی با پورت ثابت را بررسی کنید.</p></details>
           <details><summary>وقتی Hola محدودیت موقت گزارش می‌کند چه کنم؟</summary><p>دروازه برای جلوگیری از تلاش مکرر، ۳۰ دقیقه صبر می‌کند. در این فاصله برای سرویس‌های ضروری یک مسیر مجاز دیگر در فهرست اولویت بگذارید.</p></details>
           <details><summary>آیا همهٔ برنامه‌های سرور خودکار از دروازه عبور می‌کنند؟</summary><p>فقط ترافیکی که برنامه یا Xray به پروکسی می‌فرستد از دروازه عبور می‌کند. WARP داخلی مسیر پیش‌فرض سیستم را تغییر نمی‌دهد.</p></details>
-          <details><summary>نسخهٔ آماده برای ARM64 وجود دارد؟</summary><p>در انتشار ۱.۱.۰ فقط بستهٔ Linux amd64 موجود است. اجرای نسخهٔ ساخته‌شده از سورس روی ARM64 در این انتشار تأیید نشده است.</p></details>
+          <details><summary>نسخهٔ آماده برای ARM64 وجود دارد؟</summary><p>در انتشار ۱.۱.۱ فقط بستهٔ Linux amd64 موجود است. اجرای نسخهٔ ساخته‌شده از سورس روی ARM64 در این انتشار تأیید نشده است.</p></details>
         </article>
         <article id="remove"><h3>حذف برنامه</h3>
           <p>ابتدا وابستگی برنامه‌ها و Xray به پروکسی را بردارید. این دستور سرویس، برنامه و تمام تنظیمات دروازه را حذف می‌کند. پیش از اجرا <a href="#upgrade">نسخهٔ پشتیبان</a> بگیرید. دستور را از پوشهٔ حاوی نصب‌کننده اجرا کنید.</p>

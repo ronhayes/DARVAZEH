@@ -49,6 +49,26 @@ function choose(index) {
 buttons.forEach((button,i) => button.onclick = () => choose(i));
 choose(0);
 
+// Keep the tested examples usable even when GitHub's API is unavailable.
+async function refreshVersion(){
+  const response = await fetch("https://api.github.com/repos/ronhayes/DARVAZEH/releases/latest", {
+    referrerPolicy:"no-referrer", credentials:"omit"
+  });
+  if (!response.ok) return;
+  const {tag_name:tag, assets} = await response.json();
+  if (!/^v\d+\.\d+\.\d+$/.test(tag) ||
+      !["darvazeh-linux-amd64","SHA256SUMS"].every(name => assets?.some(asset => asset.name === name))) return;
+  const badge = document.querySelector(".version");
+  badge.href = "https://github.com/ronhayes/DARVAZEH/releases/tag/" + tag;
+  badge.querySelector("bdi").textContent = tag;
+  document.querySelector("#binary").textContent = "دریافت فایل اجرایی " + tag;
+  for (const method of methods.slice(1)) {
+    const command = method.querySelector("pre");
+    command.textContent = command.textContent.replace(/v\d+\.\d+\.\d+/g, tag);
+  }
+}
+refreshVersion().catch(() => {});
+
 const exits = all("[data-exit]");
 const output = document.querySelector("output");
 for (const button of exits) button.onclick = () => {
