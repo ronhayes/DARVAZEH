@@ -282,7 +282,23 @@ function profileEditor(profile,categories,traffic,extra){
     row.scrollIntoView({block:"nearest"});
     $("input",row).focus({preventScroll:true});
   }
+  const destination=netInput("","example.com / 192.0.2.1");
+  const quickTarget=netSelect(targets(),"direct"),quickError=netOutput();
+  function quickRule(){
+    const value=destination.value.trim();
+    const ip=value.includes(":")||/^[\d.]+(?:\/\d+)?$/.test(value);
+    if(!value || (ip ? !/^[a-f\d.:]+(?:\/\d+)?$/i.test(value) :
+      !/^[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.?$/u.test(value))){
+      quickError.textContent="فقط دامنه یا IP را بدون پروتکل و مسیر وارد کنید.";
+      return;
+    }
+    create({Name:value,Target:quickTarget.value,...(ip?{IPs:value}:{Domains:value.replace(/\.$/,"")})});
+    destination.value="";
+    quickError.replaceChildren();
+  }
   const manual=netCard("ترتیب اجرای قوانین",
+    h("details",{class:"net-detail"},h("summary",{},"افزودن سریع دامنه یا IP"),
+      netRow(netField("مقصد",destination),netField("خروجی",quickTarget),netButton("افزودن به پیش‌نویس",quickRule)),quickError),
     h("div",{class:"rule-tools field"},search,filter,countLabel,netButton("＋ افزودن قانون",()=>create({}),true)),
     h("div",{class:"rule-presets"},h("b",{},"الگوی آماده"),
       [["تبلیغات",{Domains:"geosite:category-ads-all",Target:"block"}],["ایران مستقیم",{IPs:"geoip:ir"}],
@@ -318,7 +334,12 @@ function routeTester(id,profile){
   function invalidate(){revision++;out.replaceChildren();run.disabled=false;}
   function result(title,d){
     const x=exitOf(d.Target);
+    const stages={protection:"حفاظت",fixed:"پورت ثابت",deny:"منع دستی",selection:"انتخاب سرویس",
+      manual:"قانون دستی",automatic:"انتخاب خودکار",category:"دسته",fallback:"پیش‌فرض"};
+    if(d.Stage==="udp")stages.udp="محدودیت UDP";
     return h("div",{class:"route-result","data-block":String(d.Target==="block")},
+      h("ol",{class:"route-stages","aria-label":"ترتیب تصمیم‌گیری"},Object.entries(stages).map(([id,label],i)=>
+        h("li",{"aria-current":d.Stage===id?"step":null},fa(i+1)+"‌ · "+label))),
       h("small",{},title),netRow(x?gatewayLogo(x.kind):null,h("b",{},routeName(d.Target)),
         x ? measuredIP(x.id) || "خروجی در دسترس نیست" : null),
       h("span",{},d.Index?`قانون ${fa(d.Index)} · `:"",d.Reason),
@@ -479,13 +500,36 @@ function updatePanel(){
       const info=await api("GET","release");
       if(!info.Tag)return "مخزن انتشار دروازه روی سرور تنظیم نشده است.";
       if(!info.New)return "نسخهٔ جدیدتری منتشر نشده است.";
+      return releaseDetails(info);
+    }),out);
+}
+function releaseDetails(info){
       const message=netOutput();
-      return h("div",{},h("b",{},"نسخهٔ "+info.Tag),h("p",{dir:"auto"},info.Notes),
+      return h("div",{class:"stack"},h("b",{},"نسخهٔ "+info.Tag),h("p",{class:"release-notes",dir:"auto"},info.Notes),
         h("a",{href:info.URL,target:"_blank",rel:"noopener noreferrer"},"صفحهٔ انتشار"),
         info.Install&&netAction("نصب و شروع مجدد",message,async()=>{
           if(!confirm("نسخهٔ "+info.Tag+" نصب شود؟ اتصال‌های جاری قطع خواهند شد."))return "لغو شد.";
           await api("POST","release",{Tag:info.Tag});
           return "نسخه نصب شد. پس از شروع مجدد، صفحه را تازه کنید.";
         }),message);
-    }),out);
+}
+let nextReleaseCheck=0,announcedTag="";
+async function checkReleaseNotice(){
+  if(Date.now()<nextReleaseCheck || document.hidden)return;
+  nextReleaseCheck=Date.now()+6*3600000;
+  try{
+    const info=await api("GET","release");
+    if(!info.New || !info.Tag || info.Tag===announcedTag)return;
+    try{if(localStorage.getItem("darvazeh-announced")===info.Tag)return;}catch{}
+    if($("#app").hidden || $("dialog[open]") || document.hidden){
+      nextReleaseCheck=Date.now()+60000;
+      return;
+    }
+    const dialog=$("#release-dialog");
+    fill(dialog,h("div",{class:"sheet-head"},h("h2",{id:"release-title"},"نسخهٔ تازه دروازه"),
+      netButton("بعداً",()=>dialog.close())),releaseDetails(info));
+    dialog.showModal();
+    announcedTag=info.Tag;
+    try{localStorage.setItem("darvazeh-announced",info.Tag);}catch{}
+  }catch{nextReleaseCheck=Date.now()+3600000;}
 }

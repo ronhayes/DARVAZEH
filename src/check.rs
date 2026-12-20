@@ -322,7 +322,6 @@ pub async fn service(dial: &dyn Dialer, probes: &[Probe]) -> CheckResult {
         r.detail = "no test for this service".into();
         return r;
     }
-    let mut errs = 0usize;
     for p in probes {
         let a = inspect(dial, p).await;
         match a.state.as_str() {
@@ -336,17 +335,12 @@ pub async fn service(dial: &dyn Dialer, probes: &[Probe]) -> CheckResult {
                     r.detail = a.detail;
                 }
             }
-            ERROR => {
-                errs += 1;
-                if r.detail.is_empty() {
-                    r.detail = a.detail;
-                }
+            ERROR if r.state == OK => {
+                r.state = ERROR.into();
+                r.detail = a.detail;
             }
             _ => {}
         }
-    }
-    if errs == probes.len() {
-        r.state = ERROR.into();
     }
     r.ms = start.elapsed().as_millis() as i64;
     r
@@ -363,7 +357,10 @@ fn classify(resp: &HttpResponse, body: &str, p: &Probe) -> (String, String) {
     let loc = resp.location();
     let low = body.to_lowercase();
     if resp.status == 451
-        || loc.to_lowercase().contains("unavailable")
+        || loc.split_whitespace().any(|url| {
+            url.split(['?', '#']).next().unwrap_or("").split('/')
+                .any(|part| part.eq_ignore_ascii_case("unavailable"))
+        })
         || region_warning().is_match(&low)
     {
         return (
@@ -390,15 +387,21 @@ fn classify(resp: &HttpResponse, body: &str, p: &Probe) -> (String, String) {
             return (CHALLENGE.into(), describe(&p.url, resp));
         }
     }
-    if resp.status >= 500 {
+    if matches!(resp.status, 403 | 429) {
+        return (CHALLENGE.into(), describe(&p.url, resp));
+    }
+    // Unauthenticated model-list requests normally require an API key.
+    let expected_auth = resp.status == 401 && matches!(p.url.as_str(),
+        "https://api.openai.com/v1/models" | "https://api.anthropic.com/v1/models");
+    if resp.status >= 400 && !expected_auth {
         return (ERROR.into(), describe(&p.url, resp));
     }
-    if resp.status == 200
-        && (p.url == "https://gemini.google.com/app" || p.url == "https://aistudio.google.com/")
-        && !low.contains("gemini")
-        && !low.contains("ai studio")
-        && !low.contains("در حال بارگیری")
-    {
+    let expected_page = match p.url.as_str() {
+        "https://gemini.google.com/app" => resp.status == 200 && low.contains("gemini"),
+        "https://aistudio.google.com/" => resp.status == 200 && low.contains("ai studio"),
+        _ => true,
+    };
+    if !expected_page {
         return (ERROR.into(), "صفحهٔ برنامه شناسایی نشد".into());
     }
     (OK.into(), String::new())
@@ -532,6 +535,18 @@ pub fn visible(body: &str) -> (String, String) {
     let mut skip = String::new();
     let mut in_title = false;
     while i < b.len() {
+        // Raw text can contain comparison operators, quotes and apparent HTML.
+        if matches!(skip.as_str(), "script" | "style") {
+            let end = format!("</{skip}");
+            let Some(offset) = b[i..].windows(end.len()).position(|s| s.eq_ignore_ascii_case(end.as_bytes())) else {
+                break;
+            };
+            i += offset;
+            if !b.get(i + end.len()).is_some_and(|c| c.is_ascii_whitespace() || *c == b'>' || *c == b'/') {
+                i += end.len();
+                continue;
+            }
+        }
         if b[i] == b'<' {
             // Comment / declaration / processing instruction.
             if b[i..].starts_with(b"<!--") {

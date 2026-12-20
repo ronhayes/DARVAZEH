@@ -172,6 +172,7 @@ const usersOf = (exitId) => S.services.filter((sv) => sv.enabled && liveSvc(sv.i
 async function refresh(force) {
   S = await api("GET", "state");
   render(force);
+  checkReleaseNotice();
 }
 
 function poll() {
@@ -194,6 +195,7 @@ $("#theme").addEventListener("click", () => {
 });
 
 function showLogin() {
+  $("#release-dialog").close();
   $("#app").hidden = true;
   $("#login").hidden = false;
   clearTimeout(pollTimer);

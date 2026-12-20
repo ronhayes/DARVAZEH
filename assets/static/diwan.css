@@ -43,6 +43,10 @@ html:root .shell .top .tabs a[aria-current=page],.top #check-now {
 .top .round:hover {background:var(--tile)}
 .heritage-footer {position:relative;margin-top:30px;padding:24px 0 8px;border:0;display:flex;justify-content:space-between;color:var(--muted);font-size:.82rem}
 .heritage-footer::before {content:"";position:absolute;inset:0 0 auto}
+.heritage-footer a {color:inherit;text-underline-offset:4px;padding:4px}
+.release-notes {white-space:pre-line;overflow-wrap:anywhere;max-height:40vh;overflow:auto}
+.route-stages {display:flex;gap:5px 12px;flex-wrap:wrap;padding:0;list-style:none;font-size:.8rem;color:var(--muted)}
+.route-stages [aria-current] {font-weight:800;color:var(--ink);border-bottom:2px solid var(--gilt)}
 .heritage-footer bdi {color:var(--gilt);letter-spacing:.22em;font-family:Outfit,sans-serif}
 
 /* Each chapter uses an illustration from the same manuscript. */

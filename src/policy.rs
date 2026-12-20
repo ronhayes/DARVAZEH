@@ -84,6 +84,8 @@ pub struct Decision {
     pub priority_service: Option<String>,
     pub target: String,
     pub reason: String,
+    /// Stable decision stage for the route preview, independent of rule names.
+    pub stage: String,
     pub address: String,
     #[serde(rename = "DNS")]
     pub dns: String,
@@ -293,6 +295,7 @@ impl Profile {
                     return Decision {
                         target: "block".into(),
                         reason: "مسیر ثابت پورت با اولویت سرویس سازگار نیست".into(),
+                        stage: "fixed".into(),
                         ..Default::default()
                     };
                 }
@@ -300,6 +303,7 @@ impl Profile {
             return Decision {
                 target: self.fixed.clone(),
                 reason: "مسیر ثابت".into(),
+                stage: "fixed".into(),
                 ..Default::default()
             };
         }
@@ -313,13 +317,14 @@ impl Profile {
                 return Decision {
                     target: r.target.clone(),
                     reason: r.name.clone(),
+                    stage: if r.target == "block" { "deny" } else { "manual" }.into(),
                     index: (i + 1) as i64,
                     ..Default::default()
                 };
             }
         }
         if let Some(route) = route {
-            let (target, reason) = match route {
+            let (target, stage, reason) = match route {
                 ServiceRoute::Priority(id, target) => {
                     return Decision {
                         reason: if target == "block" {
@@ -330,14 +335,16 @@ impl Profile {
                         .into(),
                         target,
                         priority_service: Some(id),
+                        stage: "selection".into(),
                         ..Default::default()
                     };
                 }
-                ServiceRoute::Pinned(id) => (id, "مسیر ثابت جدول دسترسی"),
-                ServiceRoute::Automatic(id) => (id, "مسیر هوشمند سرویس"),
+                ServiceRoute::Pinned(id) => (id, "selection", "مسیر ثابت جدول دسترسی"),
+                ServiceRoute::Automatic(id) => (id, "automatic", "مسیر هوشمند سرویس"),
             };
             return Decision {
                 target,
+                stage: stage.into(),
                 reason: reason.into(),
                 ..Default::default()
             };
@@ -348,6 +355,7 @@ impl Profile {
                     return Decision {
                         target: t.clone(),
                         reason: cat.name.into(),
+                        stage: "category".into(),
                         ..Default::default()
                     };
                 }
@@ -361,6 +369,7 @@ impl Profile {
         Decision {
             target: t,
             reason: "مسیر پیش‌فرض".into(),
+            stage: "fallback".into(),
             ..Default::default()
         }
     }
@@ -742,6 +751,7 @@ impl Config {
                 return Ok(Decision {
                     target: "block".into(),
                     reason: "حفاظت شبکه داخلی".into(),
+                    stage: "protection".into(),
                     priority_service: None,
                     address: ip.to_string(),
                     dns: label,
@@ -787,6 +797,7 @@ impl Config {
             {
                 d.target = "block".into();
                 d.reason += " · این خروجی UDP ندارد";
+                d.stage = "udp".into();
             }
             return Ok(d);
         }
