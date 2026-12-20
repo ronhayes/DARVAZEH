@@ -1,5 +1,28 @@
 "use strict";
 const all = selector => [...document.querySelectorAll(selector)];
+const logos = {
+  ChatGPT:"chatgpt.com/cdn/assets/startup-v2/optimized/assets/favicon-48x48.7d42b2e65f.png",
+  Claude:"claude.ai/favicon.ico",
+  Gemini:"www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png",
+  Copilot:"copilot.microsoft.com/favicon.ico",
+  Perplexity:"www.perplexity.ai/favicon.ico",
+  Grok:"grok.com/favicon.ico",
+  YouTube:"www.youtube.com/favicon.ico",
+  Instagram:"static.cdninstagram.com/rsrc.php/yr/r/rzWiSjZRxk5.webp"
+};
+for(const badge of all("[data-logo]")){
+  const name=badge.dataset.logo;
+  badge.title=name;
+  badge.setAttribute("role","img");
+  badge.setAttribute("aria-label",name);
+  const img=new Image(36,36);
+  img.alt="";
+  img.loading="lazy";
+  img.referrerPolicy="no-referrer";
+  img.onerror=()=>img.remove();
+  badge.append(img);
+  img.src="https://"+logos[name];
+}
 const english = document.documentElement.lang === "en";
 const text = (fa,en) => english ? en : fa;
 const language = document.querySelector("#language");
