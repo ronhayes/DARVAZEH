@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="راهنمای فارسی دروازه؛ نصب روی Ubuntu و Debian، تنظیم پروکسی SOCKS5 و HTTP، مدیریت خروجی‌ها و اتصال به Xray و 3x-ui.">
+  <meta name="theme-color" content="#10383a">
+  <title>دروازه | مدیریت مسیرهای خروجی و راهنمای نصب DARVAZEH</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="preload" href="art/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#guide">پرش به راهنما</a>
+<header>
+  <a class="brand" href="#top"><img src="art/icon.svg" alt="" width="48" height="48"><span>دروازه<small>DARVAZEH</small></span></a>
+  <nav aria-label="اصلی"><a href="#features">امکانات</a><a href="#install">نصب</a><a href="#guide">مستندات</a><a href="#commands">دستورها</a><a href="#faq">رفع خطا</a><a href="#about">درباره</a></nav>
+  <div class="actions">
+    <button id="theme" aria-label="حالت تیره" aria-pressed="false" title="تغییر روشنایی"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/></svg></button>
+    <a class="github" href="https://github.com/ronhayes/DARVAZEH" dir="ltr"><svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1a4.6 4.6 0 0 1 1.2 3.2c0 4.5-2.8 5.5-5.4 5.8.5.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></svg>GitHub</a>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <img src="art/shahrah.svg" alt="" width="800" height="360">
+    <div>
+      <a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.0">نسخهٔ <bdi>v1.1.0</bdi> · لینوکس <bdi>amd64</bdi></a>
+      <h1>دروازه</h1>
+      <strong>برای هر سرویس، یک مسیر مطمئن</strong>
+      <p>خروجی‌های سرورتان را در یک پنل فارسی مدیریت کنید. برای هر سایت مسیر دلخواهتان را بچینید تا هنگام قطعی، دروازه به خروجی سالم بعدی برود.</p>
+      <div class="actions"><a class="primary" href="#install">نصب روی سرور <span>←</span></a><a class="secondary" href="#guide">راهنمای کامل</a></div>
+    </div>
+  </section>
+  <div class="services">
+    <b>سرویس‌های پیش‌فرض</b>
+    <div dir="ltr">
+      <img src="art/chatgpt.svg" alt="ChatGPT" title="ChatGPT"><img src="art/claude.svg" alt="Claude" title="Claude"><img src="art/gemini.svg" alt="Gemini" title="Gemini"><img src="art/copilot.svg" alt="Copilot" title="Copilot"><img src="art/perplexity.svg" alt="Perplexity" title="Perplexity"><img src="art/grok.svg" alt="Grok" title="Grok"><img src="art/youtube.svg" alt="YouTube" title="YouTube"><img src="art/instagram.svg" alt="Instagram" title="Instagram">
+    </div>
+    <a href="#services">افزودن سایت دلخواه ←</a>
+  </div>
+  <section id="features">
+    <div class="intro">
+      <h2>وقتی یک مسیر قطع می‌شود چه اتفاقی می‌افتد؟</h2>
+      <p>فرض کنید برای ChatGPT ابتدا WARP و بعد IPv4 را انتخاب کرده‌اید. در این نمونه، هر خروجی را خاموش و روشن کنید تا نتیجه را ببینید.</p>
+      <p>دروازه فقط خروجی‌های فهرست شما را امتحان می‌کند. اگر هیچ‌کدام سالم نباشند، اتصال مسدود می‌شود. پس از آزمون موفق، مسیر با اولویت بالاتر برمی‌گردد.</p>
+      <a href="#routing">ترتیب اجرای قوانین ←</a>
+    </div>
+    <div class="demo">
+      <div class="demo-head"><b><img src="art/chatgpt.svg" width="25" height="25" alt="">ChatGPT</b><small>شبیه‌ساز اولویت‌ها</small></div>
+      <button data-exit="WARP" aria-pressed="true"><span>۱</span><bdi>WARP</bdi><small>روشن</small><i></i></button>
+      <button data-exit="IPv4" aria-pressed="true"><span>۲</span><bdi>IPv4</bdi><small>روشن</small><i></i></button>
+      <output aria-live="polite">مسیر انتخابی: WARP</output>
+      <small>این نمونه فقط در مرورگر اجرا می‌شود و به سروری وصل نیست.</small>
+    </div>
+  </section>
+  <section id="install" class="install">
+    <div><h2>نصب دروازه</h2>
+      <p>روی سرور <bdi>Ubuntu / Debian</bdi> با معماری <bdi>x86_64</bdi>، دسترسی <bdi>sudo</bdi> و <bdi>systemd</bdi>، دستورها را از طریق SSH اجرا کنید. قبل از اجرای نصب‌کننده، <a href="https://github.com/ronhayes/DARVAZEH/blob/main/install.sh">متن آن</a> را بخوانید.</p>
+      <a href="https://github.com/ronhayes/DARVAZEH/releases/download/v1.1.0/darvazeh-linux-amd64">دریافت فایل اجرایی v1.1.0</a> · <a href="https://github.com/ronhayes/DARVAZEH/releases/download/v1.1.0/SHA256SUMS">SHA256SUMS</a>
+    </div>
+    <div class="installer">
+      <div class="methods" aria-label="روش نصب">
+        <button aria-pressed="true">آخرین انتشار</button><button aria-pressed="false">نسخهٔ مشخص</button><button aria-pressed="false">ساخت از سورس</button>
+      </div>
+      <div class="method">
+        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/main/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh</pre>
+        <p>نصب‌کننده فایل اجرایی را با SHA256 بررسی می‌کند و سرویس را به راه می‌اندازد.</p>
+      </div>
+      <div class="method">
+        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.0/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh --version v1.1.0</pre>
+        <p>این دستور نسخهٔ ۱.۱.۰ را نصب می‌کند، حتی اگر انتشار تازه‌تری موجود باشد.</p>
+      </div>
+      <div class="method">
+        <pre>git clone --branch v1.1.0 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
+cd DARVAZEH &amp;&amp;
+DARVAZEH_VERSION=v1.1.0 cargo build --release --locked &amp;&amp;
+sudo bash install.sh --binary ./target/release/darvazeh</pre>
+        <p>به Git، بستهٔ build-essential و نسخهٔ پایدار و به‌روز Rust و Cargo نیاز دارید.</p>
+      </div>
+      <a href="#first">مرحلهٔ بعد: اولین ورود به پنل ←</a>
+    </div>
+  </section>
+  <section id="guide">
+    <div class="guide-title"><h2>دفتر راهنمای دروازه</h2>
+      <label><input id="search" type="search" aria-label="جست‌وجو در راهنما" placeholder="جست‌وجو؛ مثلاً DNS یا تغییر رمز" autocomplete="off"><kbd>/</kbd></label>
+    </div>
+    <div class="book">
+      <aside><nav aria-label="فهرست راهنما">
+        <a href="#first">اولین ورود</a><a href="#dashboard">دروازه‌خانه</a><a href="#exits">گذرگاه‌ها و افزونه‌ها</a><a href="#services">سرویس‌ها و آزمون مسیر</a><a href="#connect">اتصال به دروازه</a><a href="#xray">اتصال به 3x-ui و Xray</a><a href="#routing">روتینگ و قوانین</a><a href="#dns">DNS و جغرافیا</a><a href="#settings">تنظیمات و امنیت</a><a href="#commands">دستورهای مدیریت</a><a href="#upgrade">پشتیبان‌گیری و ارتقا</a><a href="#faq">پرسش‌ها و رفع خطا</a><a href="#remove">حذف برنامه</a>
+      </nav></aside>
+      <div class="articles">
+        <div id="results" role="status"></div>
+        <article id="first"><h3>اولین ورود به پنل</h3>
+          <p>برای بررسی پیش‌نیازها این دو دستور را اجرا کنید. معماری بستهٔ آماده باید <code>x86_64</code> باشد و فرایند شمارهٔ یک باید <code>systemd</code> باشد.</p>
+          <pre>uname -m
+ps -p 1 -o comm=</pre>
+          <p>اگر curl نصب نیست:</p><pre>sudo apt-get update &amp;&amp; sudo apt-get install -y curl ca-certificates</pre>
+          <ol><li>پس از نصب، آدرس HTTPS، نام کاربری، رمز اولیه و پورت پروکسی در ترمینال نمایش داده می‌شوند. رمز را در جای امن نگه دارید.</li>
+          <li>در آدرس پنل، فقط <code>127.0.0.1</code> را با IP سرور عوض کنید. پورت تصادفی و مسیر انتهای آدرس را نگه دارید. پورت مدیریت را در فایروال فقط به IP خودتان محدود کنید.</li>
+          <li>گواهی اولیه خودامضاست. قبل از تأیید مرورگر، اثر انگشت آن را با خروجی زیر از نشست مطمئن SSH مقایسه کنید.</li></ol>
+          <pre>sudo openssl x509 -in /etc/darvazeh/panel.crt -noout -fingerprint -sha256</pre>
+          <p>پس از ورود در «تنظیمات ← امنیت پنل» رمز را عوض کنید. برای یافتن دوبارهٔ نشانی از <code>sudo darvazeh info</code> استفاده کنید.</p>
+        </article>
+        <article id="dashboard"><h3>دروازه‌خانه و دفتر وقایع</h3>
+          <p>در کارت هر گذرگاه، وضعیت اتصال و آخرین IP اندازه‌گیری‌شده را ببینید. IP سرویس‌دهنده‌های چرخشی ممکن است بین دو اتصال فرق کند. نشان روی نقشه را انتخاب کنید تا کشور، تأخیر تا کلادفلر و سرویس‌های وابسته را ببینید.</p>
+          <p>عقربه نشان می‌دهد چه سهمی از سرویس‌های روشن در دسترس‌اند. برای بررسی دوباره «آزمون فوری» را بزنید. در «دفتر وقایع» زمان تغییر خروجی، خطا و تعویض IP را دنبال کنید.</p>
+        </article>
+        <article id="exits"><h3>گذرگاه‌ها و افزونه‌ها</h3>
+          <p>نصب تازه سه گذرگاه دارد: <b>WARP</b> با حساب رایگان کلادفلر درون برنامه اجرا می‌شود. <b>IPv4</b> و <b>IPv6</b> به‌ترتیب از آدرس‌های خود سرور استفاده می‌کنند. برای IPv6، سرور باید مسیر فعال IPv6 داشته باشد.</p>
+          <p>در دروازه‌خانه «گشایش گذرگاه» را بزنید. در «افزونه‌های اختیاری» ابتدا نصب را انتخاب کنید، سپس نام و منطقه را وارد کنید و «افزودن» را بزنید. نصب به‌تنهایی خروجی نمی‌سازد.</p>
+          <dl>
+            <dt>سایفون</dt><dd>برنامهٔ جداگانهٔ Psiphon Labs دریافت می‌شود. کشور را انتخاب کنید و برای نخستین اتصال یک تا دو دقیقه فرصت بدهید.</dd>
+            <dt>Opera</dt><dd>بدون دانلود برنامهٔ جانبی فعال می‌شود. از میان اروپا، آسیا و آمریکا انتخاب کنید.</dd>
+            <dt>Hola</dt><dd>از ابزار غیررسمی <bdi>hola-proxy</bdi> استفاده می‌کند. پیش از فعال‌سازی، شرایط سرویس و ریسک اعتماد به ارائه‌دهنده را بررسی کنید.</dd>
+            <dt>SSH</dt><dd>در «اتصال دستی»، نشانی به شکل <code>host:22</code>، نام کاربری و رمز یا کلید خصوصی اختصاصی را وارد کنید. کلید را در گزارش خطا یا پیام عمومی نفرستید.</dd>
+            <dt>SOCKS5 و HTTP</dt><dd>برای استفاده از یک پروکسی بالادستی، آدرس و پورت آن و در صورت نیاز اطلاعات احراز هویت را ثبت کنید. پروکسی خود دروازه را به خودش برنگردانید.</dd>
+          </dl>
+          <p>منوی هر کارت برای مدیریت گذرگاه است. پیش از حذف، وابستگی‌های آن را در قوانین، پورت‌های ثابت و اولویت سرویس‌ها بررسی کنید.</p>
+        </article>
+        <article id="services"><h3>سرویس‌ها و آزمون مسیرها</h3>
+          <p>برای افزودن سایت، در «سرویس‌ها» نام و دامنه‌های لازم، از جمله دامنهٔ ورود و API را ثبت کنید. برای نمونه <code>example.com</code> را بدون مسیر صفحه وارد کنید. روشن بودن سرویس، بررسی دوره‌ای آن را فعال می‌کند.</p>
+          <ul><li><b>خودکار:</b> فهرست اولویت را خالی بگذارید. دروازه تا وقتی مسیر سالم است آن را نگه می‌دارد.</li>
+          <li><b>ثابت:</b> اگر اولویتی تعریف نشده، خانهٔ تقاطع سایت و خروجی را در جدول دسترسی انتخاب کنید. انتخاب دوباره آن را آزاد می‌کند. در حالت ثابت، خرابی خروجی به معنی قطع اتصال است.</li>
+          <li><b>اولویت:</b> نام سایت را انتخاب کنید، گذرگاه‌ها را مرتب و ذخیره کنید. فقط همین فهرست آزمایش می‌شود. تغییر مسیر می‌تواند اتصال‌های قبلی همان سرویس را ببندد؛ برنامه باید دوباره وصل شود.</li></ul>
+          <p>برای بررسی نتایج، خروجی‌ها را در جدول مقایسه کنید. «کشور بسته» به محدودیت منطقه اشاره دارد، «کپچا» به چالش روی IP، و «وصل نشد» به خطای اتصال. در جزئیات سرویس، «بررسی پاسخ سایت» کد و متن پاسخ را نشان می‌دهد.</p>
+        </article>
+        <article id="connect"><h3>اتصال با SOCKS5 و HTTP</h3>
+          <p>در «اتصال ← شروع سریع» نشانی پروکسی را کپی کنید. پورت پنل با پورت پروکسی فرق دارد. هر دو پروتکل روی یک پورت پروکسی هستند. در دستورهای زیر <code>PORT</code> را با شمارهٔ واقعی پروکسی جایگزین کنید.</p>
+          <pre>curl --max-time 15 -I --proxy socks5h://127.0.0.1:PORT https://example.com
+curl --max-time 15 -I --proxy http://127.0.0.1:PORT https://example.com</pre>
+          <p>در صورت نیاز <code>--proxy-user USERNAME</code> را اضافه کنید تا curl رمز را جداگانه بپرسد. با <code>socks5h</code> نام دامنه به دروازه فرستاده می‌شود. UDP فقط از طریق SOCKS5 روی مسیر مستقیم، IPv4، IPv6 و WARP پشتیبانی می‌شود.</p>
+          <h4>اتصال از یک کامپیوتر دیگر</h4>
+          <p>به‌جای عمومی کردن پروکسی، روی کامپیوتر خود این تونل SSH را باز کنید. <code>USER</code> و <code>SERVER</code> مشخصات SSH سرور هستند. پورت ۱۰۸۰ باید روی کامپیوتر شما آزاد باشد.</p>
+          <pre>ssh -N -L 127.0.0.1:1080:127.0.0.1:PORT USER@SERVER</pre>
+          <p>ترمینال را باز نگه دارید. در برنامه، پروکسی را روی <code>127.0.0.1:1080</code> قرار دهید. در صورت فعال بودن رمز پروکسی، اطلاعات همان پروکسی را وارد کنید.</p>
+          <h4>چند پورت برای برنامه‌های مختلف</h4>
+          <p>در «مدیریت پورت‌ها» یک پروکسی با پورت آزاد بسازید. حالت ثابت فقط از یک خروجی استفاده می‌کند؛ حالت «با روتینگ» قوانین مستقل دارد. برای پورت عمومی، رمز قوی و محدودیت فایروال لازم است. SOCKS5 و HTTP به‌تنهایی اطلاعات ورود را رمزگذاری نمی‌کنند.</p>
+        </article>
+        <article id="xray"><h3>اتصال به 3x-ui و Xray</h3>
+          <ol><li>از پیکربندی Xray نسخهٔ پشتیبان بگیرید. از «اتصال ← Xray و 3x-ui» خروجی را کپی و در <code>outbounds</code> اضافه کنید. خروجی پیش‌فرض را در جای خود نگه دارید.</li>
+          <li>قانون سرویس‌ها را در <code>routing.rules</code> بعد از قوانین حفاظتی و API و قبل از قوانین عمومی قرار دهید. اگر ورودی فقط IP دارد، Sniffing برای HTTP و TLS را بررسی کنید.</li>
+          <li>پیکربندی را اعتبارسنجی و ذخیره کنید و Xray را دوباره اجرا کنید. بعد از تغییر دامنه‌های سرویس‌ها، قانون را هم به‌روز کنید.</li></ol>
+          <p>راه دیگر، ابزار «ادغام تنظیمات Xray» است. JSON کامل را از Advanced وارد کنید. برای دسته‌های دلخواه، تگ خروجی موجود را بدهید و نتیجهٔ ادغام را پیش از جایگزینی بخوانید. پردازش در مرورگر پنل انجام می‌شود. خروجی ممکن است شامل رمز باشد.</p>
+          <p>اگر Xray در کانتینر یا روی سرور دیگری است، نشانی محلی آن با میزبان دروازه تفاوت دارد. از مسیر خصوصی در دسترس و احراز هویت استفاده کنید.</p>
+        </article>
+        <article id="routing"><h3>روتینگ و ترتیب قوانین</h3>
+          <p>ابتدا پورت ورودی را انتخاب کنید. در «قوانین مسیر» قانون بسازید یا یکی از الگوهای تبلیغات، ایران مستقیم، وب امن و مسدودسازی تورنت را ویرایش کنید. همهٔ شرط‌های پُر باید هم‌زمان برقرار باشند.</p>
+          <dl><dt>دامنه</dt><dd><code>example.com</code> برای دامنه و زیردامنه‌ها؛ <code>full:api.example.com</code> فقط برای همان میزبان. پیشوندهای <code>keyword:</code>، <code>regexp:</code> و <code>geosite:</code> نیز در دسترس‌اند.</dd>
+          <dt>IP و شبکه</dt><dd>یک IP، محدودهٔ CIDR یا <code>geoip:ir</code> وارد کنید. در صورت نیاز پورت، بازهٔ پورت، TCP، UDP یا دست‌دهی BitTorrent روی TCP را مشخص کنید.</dd></dl>
+          <h4>کدام تصمیم اجرا می‌شود؟</h4>
+          <ol><li>حفاظت از آدرس‌های داخلی ابتدا بررسی می‌شود. پورت ثابت قوانین عادی را اجرا نمی‌کند؛ تعارض آن با اولویت سرویس می‌تواند اتصال را مسدود کند.</li>
+          <li>روی پورت مسیریابی‌شده، اولین قانون منطبق ملاک است. اگر «مسدود» باشد اتصال رد می‌شود. در غیر این صورت اولویت یا انتخاب ثابت سرویس بر قانون عادی مقدم است.</li>
+          <li>سپس قانون دستی عادی، مسیر خودکار سرویس، دستهٔ منطبق و در پایان پیش‌فرض پورت بررسی می‌شوند. قانون بدون شرط، قوانین بعدی را می‌پوشاند.</li></ol>
+          <p><b>مثال:</b> قانونی به نام «وب نمونه» با دامنهٔ <code>example.com</code>، شبکهٔ TCP، پورت ۴۴۳ و خروجی WARP بسازید. در «آزمایش مسیر» نتیجهٔ فعلی و پیش‌نویس را مقایسه کنید. اگر نتیجه درست بود «اعمال تغییرات» را بزنید.</p>
+          <p>آزمایش گروهی تا ۳۰ مقصد را با DNS ذخیره‌شده بررسی می‌کند. این بررسی تصمیم مسیر را نشان می‌دهد و اتصال واقعی به سایت را تضمین نمی‌کند. تغییر اولویت سرویس در بخش «مسیر سرویس‌ها» بلافاصله ذخیره می‌شود.</p>
+          <p>قوانین را جست‌وجو، فیلتر، تکثیر، جابه‌جا یا گروهی مدیریت کنید. فایل JSON فقط قوانین دستی پورت انتخابی را منتقل می‌کند. ورود فایل حداکثر ۳۰۰ قانون و ۲۵۶ کیلوبایت را به انتهای پیش‌نویس اضافه می‌کند. «آمار قوانین» تعداد اتصال و حجم عبوری را از شروع برنامه نشان می‌دهد.</p>
+        </article>
+        <article id="dns"><h3>DNS و جغرافیا</h3>
+          <p>در «دسته‌ها و پیش‌فرض» برای تبلیغات، ایران، سرویس‌های محدودشده، بازی، ویدیو، پیام‌رسان‌ها، برنامه‌نویسی و بزرگسالان خروجی تعیین کنید. در پورت اضافه، دسته‌های خالی و پیش‌فرض خالی می‌توانند از پروکسی اصلی به ارث برسند.</p>
+          <p>در «DNS و جغرافیا» هر IP را در یک خط وارد کنید. خالی بودن DNS عمومی یعنی استفاده از سیستم؛ خالی بودن DNS ایران تفکیک را خاموش می‌کند. تغییر روی همهٔ پورت‌ها اثر دارد. ذخیره کنید و با «امتحان DNS» نشانی‌های پاسخ و حل‌کننده را ببینید.</p>
+          <p>برای Xray فایل‌های GeoSite و GeoIP را دانلود یا «نصب کنار 3x-ui» را انتخاب کنید. نام فایل‌های نصب‌شده را در قوانین Xray به کار ببرید و Xray را دوباره راه‌اندازی کنید.</p>
+        </article>
+        <article id="settings"><h3>تنظیمات و امنیت</h3>
+          <p>در «پایش و جابه‌جایی» فاصلهٔ آزمون‌ها را بین ۲ تا ۷۲۰ دقیقه تنظیم کنید. مقدار اولیه ۱۰ دقیقه است. «ترجیح کشور قبلی» ابتدا مسیرهای همان کشور را امتحان می‌کند و ثابت ماندن کشور را تضمین نمی‌کند.</p>
+          <p>اگر مسیر مناسبی پیدا نشود، تعویض خودکار WARP می‌تواند حساب تازه‌ای بگیرد. سقف تعویض را از ۱ تا ۳۰ بار در ساعت تعیین کنید. مسیر عمومی برای مقصدهای بدون قانون یا سرویس در همین بخش تنظیم می‌شود.</p>
+          <p>در «امنیت پنل»، رمز فعلی، نام کاربری و رمز تازه را وارد کنید. با تغییر رمز، نشست‌های قبلی اعتبارشان را از دست می‌دهند. رمز پنل و رمز پروکسی مستقل‌اند.</p>
+          <p>«حفاظت شبکه» دسترسی به آدرس‌های خصوصی و محلی را پیش‌فرض می‌بندد. فقط مقصدهای مورد اعتماد را به‌صورت IP یا CIDR مستثنا کنید. فایل‌های زیر <code>/etc/darvazeh</code> و سوکت مدیریتی <code>/run/darvazeh/api.sock</code> را در اختیار کاربران غیرمجاز قرار ندهید.</p>
+        </article>
+        <article id="commands"><h3>دستورهای مدیریت سرور</h3>
+          <p>برای منوی تعاملی، <code>sudo darvazeh</code> را اجرا کنید. هر دستور زیر را جداگانه و با توجه به توضیح آن اجرا کنید.</p>
+          <h4>نمایش نسخه، نشانی پنل و وضعیت خروجی‌ها</h4>
+          <pre>darvazeh version
+sudo darvazeh info
+sudo darvazeh status</pre>
+          <h4>بررسی سرویس و ۱۰۰ سطر آخر گزارش</h4>
+          <pre>sudo systemctl status darvazeh --no-pager
+sudo journalctl -u darvazeh -n 100 --no-pager</pre>
+          <h4>دنبال کردن گزارش زنده؛ خروج با Ctrl+C</h4><pre>sudo darvazeh logs</pre>
+          <h4>شروع سرویس</h4><pre>sudo darvazeh start</pre>
+          <h4>راه‌اندازی مجدد؛ اتصال‌های جاری قطع می‌شوند</h4><pre>sudo darvazeh restart</pre>
+          <h4>توقف سرویس</h4><pre>sudo darvazeh stop</pre>
+          <h4>بازیابی دسترسی در صورت فراموشی رمز</h4>
+          <p>این دستور رمز تازه می‌سازد و سرویس را دوباره راه می‌اندازد. خروجی ترمینال را خصوصی نگه دارید.</p><pre>sudo darvazeh password</pre>
+        </article>
+        <article id="upgrade"><h3>پشتیبان‌گیری و ارتقا</h3>
+          <p>پیش از ارتقا از تنظیمات نسخهٔ پشتیبان بگیرید. فایل زیر حاوی اطلاعات محرمانه است؛ آن را فقط در محل امن نگه دارید و در GitHub بارگذاری نکنید.</p>
+          <pre>sudo sh -c 'umask 077; tar -C /etc -czf "/root/darvazeh-$(date +%Y%m%d-%H%M%S).tar.gz" darvazeh'</pre>
+          <p>از «تنظیمات ← به‌روزرسانی» نسخهٔ جدید را بررسی و پس از خواندن توضیحات تأیید کنید. راه دیگر، اجرای دوبارهٔ <a href="#install">دستور نصب</a> است. نصب‌کننده تنظیمات موجود را نگه می‌دارد. برای وقفهٔ کوتاه سرویس برنامه‌ریزی کنید.</p>
+          <p>برای بازگردانی، ابتدا سازگاری نسخه را بررسی کنید و از وضعیت فعلی بکاپ جدا بگیرید. در دستور زیر <code>BACKUP</code> را با نام واقعی آرشیو مطمئن خود جایگزین کنید. فایل‌های هم‌نام بازنویسی می‌شوند.</p>
+          <pre>sudo tar -tzf /root/BACKUP.tar.gz &amp;&amp;
+sudo darvazeh stop &amp;&amp;
+sudo tar -C /etc -xzf /root/BACKUP.tar.gz &amp;&amp;
+sudo darvazeh start</pre>
+          <p>اگر استخراج خطا داد، سرویس ممکن است متوقف بماند؛ پیش از شروع دوباره، تنظیمات را بررسی کنید. بعد از ارتقا یا بازیابی، نسخه، وضعیت و یک اتصال واقعی را کنترل کنید.</p>
+        </article>
+        <article id="faq"><h3>پرسش‌ها و رفع خطا</h3>
+          <details><summary>چرا پنل باز نمی‌شود؟</summary><p>با <code>sudo darvazeh info</code> پورت و مسیر کامل را بردارید. HTTPS، IP سرور، فایروال و وضعیت systemd را بررسی کنید. پیام گواهی خودامضا با خطای قطع اتصال فرق دارد.</p></details>
+          <details><summary>چرا پروکسی از گوشی وصل نمی‌شود؟</summary><p>در نصب تازه فقط خود سرور به پروکسی دسترسی دارد. از تونل SSH یا یک مسیر خصوصی استفاده کنید. در شبکهٔ موبایل، <code>127.0.0.1</code> خود گوشی است.</p></details>
+          <details><summary>خطای ۴۰۷ به چه معناست؟</summary><p>پروکسی اطلاعات ورود می‌خواهد. نام کاربری و رمز همان پورت را بررسی کنید. رمز پنل را در برنامهٔ متصل وارد نکنید.</p></details>
+          <details><summary>چرا IP سایت با IP کارت خروجی فرق دارد؟</summary><p>کارت آخرین اندازه‌گیری را نشان می‌دهد. بعضی ارائه‌دهنده‌ها برای هر اتصال IP دیگری می‌دهند. نام دامنه، انتخاب ثابت، اولویت‌ها و قانون پورت را در «آزمایش مسیر» بررسی و اتصال برنامه را تازه کنید.</p></details>
+          <details><summary>چرا با وجود خروجی سالم، اتصال مسدود است؟</summary><p>فهرست اولویت اختصاصی فقط از ورودی‌های خودش استفاده می‌کند. وضعیت آن‌ها، قانون مسدودسازی، حفاظت شبکه و تعارض احتمالی با پورت ثابت را بررسی کنید.</p></details>
+          <details><summary>وقتی Hola محدودیت موقت گزارش می‌کند چه کنم؟</summary><p>دروازه برای جلوگیری از تلاش مکرر، ۳۰ دقیقه صبر می‌کند. در این فاصله برای سرویس‌های ضروری یک مسیر مجاز دیگر در فهرست اولویت بگذارید.</p></details>
+          <details><summary>آیا همهٔ برنامه‌های سرور خودکار از دروازه عبور می‌کنند؟</summary><p>فقط ترافیکی که برنامه یا Xray به پروکسی می‌فرستد از دروازه عبور می‌کند. WARP داخلی مسیر پیش‌فرض سیستم را تغییر نمی‌دهد.</p></details>
+          <details><summary>نسخهٔ آماده برای ARM64 وجود دارد؟</summary><p>در انتشار ۱.۱.۰ فقط بستهٔ Linux amd64 موجود است. اجرای نسخهٔ ساخته‌شده از سورس روی ARM64 در این انتشار تأیید نشده است.</p></details>
+        </article>
+        <article id="remove"><h3>حذف برنامه</h3>
+          <p>ابتدا وابستگی برنامه‌ها و Xray به پروکسی را بردارید. این دستور سرویس، برنامه و تمام تنظیمات دروازه را حذف می‌کند. پیش از اجرا <a href="#upgrade">نسخهٔ پشتیبان</a> بگیرید. دستور را از پوشهٔ حاوی نصب‌کننده اجرا کنید.</p>
+          <details><summary>نمایش دستور حذف کامل</summary><pre>sudo bash install.sh --uninstall</pre></details>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section id="about">
+    <img src="art/icon.svg" alt="" width="94" height="94">
+    <div><h2>دربارهٔ دروازه</h2>
+      <p>دروازه یک پروژهٔ متن‌باز برای مدیریت ترافیک خروجی روی سرور شخصی است. ایدهٔ آن ساده است: اگر یک سایت با آدرس سرور باز نمی‌شود، برای همان سایت مسیر دیگری تعیین کنید و مسیر بقیهٔ برنامه‌ها را دست‌نخورده بگذارید.</p>
+      <p>نسخهٔ Rust با پنل فارسی «دیوان شاهی» بر پایهٔ نسخهٔ ۱.۱.۰ پروژهٔ NeoExit از NeoAurora با مجوز MIT توسعه یافته است. مدیریت مسیرها روی سرور خودتان انجام می‌شود. این وب‌سایت راهنماست و برای استفاده از آن نیازی به وارد کردن رمز یا مشخصات سرور ندارید.</p>
+      <p>دسترسی به سرویس‌های جانبی تابع مقررات و وضعیت همان ارائه‌دهنده است. برای گزارش مشکل، نسخه، معماری سرور و مراحل بازتولید را بنویسید؛ رمز، کلید، آدرس خصوصی پنل یا فایل تنظیمات را ارسال نکنید.</p>
+      <div class="actions"><a href="https://github.com/ronhayes/DARVAZEH">کد منبع ↗</a><a href="https://github.com/ronhayes/DARVAZEH/issues">گزارش مشکل ↗</a><a href="https://github.com/ronhayes/DARVAZEH/releases">انتشارها ↗</a></div>
+    </div>
+  </section>
+</main>
+<footer><bdi>DARVAZEH</bdi><a href="licenses/LICENSE">مجوز MIT</a><a href="licenses/NOTICE.txt">نشان‌ها</a><a href="licenses/Vazirmatn.txt">وزیرمتن</a><a href="licenses/Outfit.txt">Outfit</a><a href="#top">بازگشت به بالا ↑</a></footer>
+</body>
+</html>

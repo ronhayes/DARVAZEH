@@ -1,0 +1,118 @@
+"use strict";
+const all = selector => [...document.querySelectorAll(selector)];
+const theme = document.querySelector("#theme");
+let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+try { dark = (localStorage.getItem("theme") || (dark ? "dark" : "light")) === "dark"; } catch {}
+function setTheme() {
+  document.documentElement.classList.toggle("dark", dark);
+  theme.setAttribute("aria-pressed", String(dark));
+  theme.title = dark ? "حالت روشن" : "حالت تیره";
+}
+setTheme();
+theme.onclick = () => {
+  dark = !dark;
+  setTheme();
+  try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch {}
+};
+
+for (const pre of all("pre")) {
+  const shell = document.createElement("div");
+  const bar = document.createElement("div");
+  const copy = document.createElement("button");
+  copy.textContent = "کپی دستور";
+  shell.className = "terminal";
+  bar.append("Bash", copy);
+  pre.replaceWith(shell);
+  shell.append(bar, pre);
+  let timer;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(pre.textContent);
+      copy.textContent = "کپی شد ✓";
+    } catch {
+      const selection = getSelection();
+      selection.selectAllChildren(pre);
+      copy.textContent = "متن را کپی کنید";
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => copy.textContent = "کپی دستور", 2400);
+  };
+}
+const methods = all(".method");
+const buttons = all(".methods button");
+function choose(index) {
+  buttons.forEach((button,i) => {
+    button.setAttribute("aria-pressed", String(i === index));
+    methods[i].hidden = i !== index;
+  });
+}
+buttons.forEach((button,i) => button.onclick = () => choose(i));
+choose(0);
+
+const exits = all("[data-exit]");
+const output = document.querySelector("output");
+for (const button of exits) button.onclick = () => {
+  const enable = button.getAttribute("aria-pressed") !== "true";
+  button.setAttribute("aria-pressed",String(enable));
+  button.querySelector("small").textContent = enable ? "روشن" : "خاموش";
+  const active = exits.find(item => item.getAttribute("aria-pressed") === "true");
+  output.textContent = active ? "مسیر انتخابی: " + active.dataset.exit : "اتصال مسدود شد؛ خروجی سالمی در فهرست نیست.";
+  output.classList.toggle("blocked",!active);
+};
+
+const input = document.querySelector("#search");
+const links = all("aside a");
+const topics = links.map(link => document.querySelector(link.hash));
+const normalize = text => text.toLowerCase().replace(/ي/g,"ی").replace(/ك/g,"ک")
+  .replace(/[۰-۹]/g,d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[\s\u200c\u064b-\u065f]/g,"");
+const texts = topics.map(topic => normalize(topic.textContent));
+function filter() {
+  const terms = input.value.trim().split(/\s+/).map(normalize).filter(Boolean);
+  let count = 0;
+  topics.forEach((topic,i) => {
+    const found = terms.every(term => texts[i].includes(term));
+    topic.hidden = links[i].hidden = !found;
+    if (found) count++;
+    for (const detail of topic.querySelectorAll("details")) {
+      detail.open = terms.length > 0 && terms.every(t => normalize(detail.textContent).includes(t));
+    }
+  });
+  document.querySelector("aside").hidden = count === 0;
+  document.querySelector("#results").textContent = !terms.length ? "" : count ?
+    `${count.toLocaleString("fa-IR")} بخش پیدا شد` : "نتیجه‌ای پیدا نشد. عبارت کوتاه‌تری بنویسید یا جست‌وجو را پاک کنید.";
+  highlight();
+}
+input.oninput = filter;
+document.addEventListener("keydown", event => {
+  if (event.key === "/" && event.target !== input && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault();
+    input.focus();
+  }
+  if (event.key === "Escape" && event.target === input) {
+    input.value = "";
+    filter();
+  }
+});
+function highlight(){
+  const current = topics.filter(topic => !topic.hidden && topic.getBoundingClientRect().top <= 100).pop();
+  links.forEach((link,i) => {
+    if (topics[i] === current) link.setAttribute("aria-current","location");
+    else link.removeAttribute("aria-current");
+  });
+}
+function reveal(){
+  if (input.value && links.some(link => link.hash === location.hash && link.hidden)) {
+    input.value = "";
+    filter();
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
+}
+for (const link of all('a[href^="#"]')) link.addEventListener("click",() => {
+  if (input.value && !link.closest("aside")) {
+    input.value = "";
+    filter();
+  }
+});
+window.addEventListener("hashchange",reveal);
+window.addEventListener("scroll",highlight,{passive:true});
+highlight();
