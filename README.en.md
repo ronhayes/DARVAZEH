@@ -18,7 +18,7 @@ sudo bash install.sh
 
 The installer checks the release binary against SHA256SUMS, starts the service and prints the panel URL, username, initial password and proxy port.
 
-1. Restrict the panel port to your IP in the firewall. Replace only `127.0.0.1` in the HTTPS URL with the server address. Keep the random port and path.
+1. Restrict the panel port to your IP in the firewall. The installer shows the server-side SSH IPv4 address or the default route’s source address. If it shows `127.0.0.1` or the server is behind NAT, use the reachable IP and forwarded port. Keep the random path. To override the displayed IP, substitute your IPv4 in `sudo DARVAZEH_PANEL_IP=YOUR_IPV4 bash install.sh`.
 2. Verify the self-signed certificate over trusted SSH before accepting it:
    ```bash
    sudo openssl x509 -in /etc/darvazeh/panel.crt -noout -fingerprint -sha256
@@ -54,6 +54,16 @@ Replace `PORT` with the proxy port. It listens locally by default. For remote ac
 - **Advanced rules:** filter by domain, regex, IP, CIDR, port range, TCP, UDP or BitTorrent handshake. Import and export JSON, inspect per-rule traffic and configure DNS, GeoIP and GeoSite.
 - **Xray / 3x-ui:** back up Xray, add the generated outbound without replacing the default, and put the domain rule after API and protection rules but before general rules. Check HTTP/TLS sniffing if the inbound receives only IPs. Validate and restart Xray. Generated JSON may contain credentials.
 
+### What's new in 1.1.3
+
+- Automatic and priority routes close a tunnel after eight seconds without an initial reply following the last write. Reconnect from the client. DARVAZEH never replays relayed data. See **Routing → Service routes** for the last response and exit.
+- Choose **Add exit → Manual → WireGuard** and import a personal single-peer `.conf`. For Proton, choose a server and download the file in your [official account](https://account.protonvpn.com/downloads). Scripts are rejected. Protect the private key and JSON backups. To restrict a service to a tunnel, put only that exit in its priority list.
+- Select **View and edit file** on the WireGuard card. Leave `********` unchanged to keep the stored private and preshared keys. Edit the endpoint, DNS or other fields, or select a replacement file, then save.
+- If the peer does not respond, check whether the profile is still valid, verify the endpoint and UDP port, and check for another device using the same key. Request a fresh profile from the provider if needed. Keep the file and private key out of issue reports.
+- Domains routed to WireGuard before resolution use in-tunnel DNS. Use `socks5h`, domain rules and a numeric endpoint to avoid external resolution. IP rules may apply after DNS. The optional Quad9 and Cloudflare Security presets change public DNS only when saved.
+- In **Settings → SSL certificate**, test domain ownership first. Issuance and renewal require Certbot and OpenSSL in `/usr/bin` and public access to TCP 80. Back up the data directory separately. JSON backups exclude ACME files.
+- Browsers fetch service logos from official hosts without sending the panel URL. Those hosts see the browser IP. Failed requests fall back to initials.
+
 ## Administration
 
 | Command | Action |
@@ -73,10 +83,10 @@ Back up `/etc/darvazeh` securely before upgrading. Use Settings → Updates or r
 Install Git, `build-essential` and a current stable Rust toolchain with Cargo.
 
 ```bash
-git clone --depth 1 --branch v1.1.2 https://github.com/ronhayes/DARVAZEH.git &&
+git clone --depth 1 --branch v1.1.3 https://github.com/ronhayes/DARVAZEH.git &&
 cd DARVAZEH &&
-DARVAZEH_VERSION=v1.1.2 cargo build --release --locked &&
+DARVAZEH_VERSION=v1.1.3 cargo build --release --locked &&
 sudo bash install.sh --binary ./target/release/darvazeh
 ```
 
-Based on NeoExit 1.1.0 by NeoAurora. [MIT license](LICENSE) · [Brand notices](assets/static/brands/NOTICE.txt)
+Based on NeoExit 1.1.0 by NeoAurora. [MIT license](LICENSE) · [Data and font licenses](licenses) · [Brand notices](assets/static/brands/NOTICE.txt)

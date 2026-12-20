@@ -16,10 +16,12 @@ pub const HTTP: &str = "http";
 pub const OPERA: &str = "opera";
 pub const PSIPHON: &str = "psiphon";
 pub const SSH: &str = "ssh";
+pub const WG: &str = "wireguard";
+pub const PROTON: &str = "proton";
 
 pub fn kinds() -> &'static [&'static str] {
     &[
-        WARP, PSIPHON, OPERA, HOLA, SSH, SOCKS5, HTTP, DIRECT4, DIRECT6,
+        WARP, PSIPHON, OPERA, HOLA, SSH, SOCKS5, HTTP, DIRECT4, DIRECT6, WG,
     ]
 }
 
@@ -405,6 +407,12 @@ impl Config {
                     }
                 }
                 DIRECT4 | DIRECT6 | WARP | PSIPHON => {}
+                WG | PROTON => {
+                    crate::warp::parse_conf(&e.key)?;
+                    if !e.pass.is_empty() || !e.user.is_empty() || !e.address.is_empty() {
+                        return Err("WireGuard requires only a .conf file".into());
+                    }
+                }
                 OPERA => {
                     if e.region != "EU" && e.region != "AS" && e.region != "AM" {
                         return Err(format!("{}: Opera's region is EU, AS or AM", e.name));
@@ -655,3 +663,4 @@ fn free_port(lo: u16, hi: u16) -> Result<i64, String> {
     }
     Err("پورت آزاد برای راه‌اندازی پیدا نشد".into())
 }
+

@@ -260,7 +260,7 @@ async fn handle(mut s: TcpStream, p: Port, e: Arc<Engine>) -> io::Result<()> {
                         tokio::select! {
                             biased;
                             _ = changed => (),
-                            result = tokio::io::copy_bidirectional(&mut s, &mut out) => { result?; }
+                            result = relay(&mut s, &mut out) => { result?; }
                         }
                     }
                     _ => {
@@ -287,11 +287,8 @@ async fn handle(mut s: TcpStream, p: Port, e: Arc<Engine>) -> io::Result<()> {
                     break;
                 }
                 prefix.extend_from_slice(&buf[..n]);
-                if prefix.len() < 5 {
-                    continue;
-                }
                 let complete = match prefix[0] {
-                    22 => prefix.len() >= 5 + u16::from_be_bytes([prefix[3], prefix[4]]) as usize,
+                    22 => prefix.len() >= 5 && prefix.len() >= 5 + u16::from_be_bytes([prefix[3], prefix[4]]) as usize,
                     19 => prefix.len() >= 20,
                     b'A'..=b'Z' => prefix.windows(4).any(|b| b == b"\r\n\r\n"),
                     _ => true,
@@ -314,10 +311,15 @@ async fn handle(mut s: TcpStream, p: Port, e: Arc<Engine>) -> io::Result<()> {
         result = async {
             let mut out = timeout(Duration::from_secs(25), e.connect(&q)).await??;
             out.write_all(&prefix).await?;
-            tokio::io::copy_bidirectional(&mut s, &mut out).await?;
+            relay(&mut s, &mut out).await?;
             Ok(())
         } => result,
     }
+}
+
+async fn relay(s: &mut TcpStream, out: &mut crate::stream::BoxStream) -> io::Result<(u64,u64)> {
+    // Bound per-connection memory under load while amortizing large reads.
+    tokio::io::copy_bidirectional_with_sizes(s, out, 16 * 1024, 64 * 1024).await
 }
 async fn associate(mut s: TcpStream, id: String, e: Arc<Engine>) -> io::Result<()> {
     let peer = s.peer_addr()?.ip();

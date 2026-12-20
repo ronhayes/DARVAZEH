@@ -74,6 +74,8 @@ const messages = new Map(Object.entries({
   "تنظیمات تغییر کرده است؛ دوباره تلاش کنید.":"Settings changed. Try again.",
   "تنظیمات هم‌زمان تغییر کرد؛ دوباره تلاش کنید.":"Concurrent settings change. Try again.",
   "این سرور IPv6 ندارد":"IPv6 unavailable on this server","جواب نداد (timeout)":"Timed out","اتصال رد شد":"Connection refused",
+  "پاسخی به برقراری تونل WireGuard نرسید":"No WireGuard handshake response",
+  "DNS داخل تونل پاسخ نداد":"In-tunnel DNS did not respond",
   "اتصال برقرار نشد":"Connection failed","مقصد داخلی مجاز نیست":"Private destination blocked","DNS بدون پاسخ":"No DNS response",
   "گذرگاه متصل نیست":"Exit disconnected","آزمون دیگری در حال اجراست":"Another test is running",
   "گذرگاه پیدا نشد":"Exit not found","گذرگاه در دسترس نیست":"Exit unavailable","مسیر مسدود است":"Route blocked",

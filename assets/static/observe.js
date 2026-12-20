@@ -112,7 +112,7 @@ function diagnosticTool(){
       const help={protection:i18n("مقصد محلی یا خصوصی است. فقط برای مقصد مورد اعتماد استثنای محدود بسازید.","Local or private destination. Add a narrow exception only for a trusted address."),
         deny:i18n("اولین قانون منطبق مسدودکننده است. ترتیب و شرط‌های آن را بررسی کنید.","The first matching rule blocks access. Check its order and conditions."),
         selection:i18n("هیچ خروجی مجاز سالم نیست. جدول آزمون این سرویس را بررسی کنید.","No healthy approved exits. Check this service\u2019s test results."),
-        udp:i18n("برای UDP از مسیر مستقیم یا WARP استفاده کنید.","Use direct routing or WARP for UDP.")};
+        udp:i18n("برای UDP از مسیر مستقیم، WARP یا WireGuard استفاده کنید.","Use direct routing, WARP or WireGuard for UDP.")};
       item(i18n("اتصال مسدود است","Connection blocked"),help[d.Stage]||i18n("خروجی دسته و مسیر پیش‌فرض پورت را بررسی کنید.","Check category and default routes."),true);
     }else if(d.Target!=="direct"){
       const live=liveExit(d.Target);
@@ -144,6 +144,9 @@ function viewObserve(){
   const source=netSelect([["",i18n("همهٔ مسیرها","All routes")],["direct",i18n("مستقیم","Direct")],...exits],"",plot);
   const ipExit=netSelect([["",i18n("همهٔ گذرگاه‌ها","All exits")],...exits],"",showIPs);
   const query=netInput("",i18n("جست‌وجوی مقصد","Search destinations"));
+  const flowExit=netSelect([["",i18n("همهٔ مسیرها","All routes")],["direct",i18n("مستقیم","Direct")],...exits],"",showFlows);
+  const rates=h("div",{class:"usage-summary"});
+  let previous;
   query.oninput=showFlows;
   const speedExit=netSelect(exits.filter(([id])=>exitOf(id).enabled));
   const speedOut=netOutput(),smartOut=netOutput();
@@ -160,11 +163,11 @@ function viewObserve(){
     await refresh(false);
     return enabled?i18n("انتخاب هوشمند فعال شد.","Smart routing enabled."):i18n("انتخاب هوشمند خاموش شد.","Smart routing disabled.");
   });
-  const page=controlPage(i18n("پایش زنده","Live monitor"),resources,[
+  const page=controlPage(i18n("پایش زنده","Live monitor"),h("div",{class:"stack"},rates,resources),[
     [i18n("مصرف ترافیک","Traffic"),"stats",netCard(i18n("ترافیک پروکسی‌ها","Proxy traffic"),
       h("div",{class:"usage-filters"},netField(i18n("بازه","Period"),period),netField(i18n("مسیر خروجی","Exit route"),source)),chart,
       netNote(i18n("برای دیدن جزئیات، ستون را انتخاب کنید. زمان‌ها بر پایهٔ UTC هستند. فقط دادهٔ عبوری از پروکسی‌ها از زمان فعال شدن پایش شمرده می‌شود.","Select a bar for details. Times are UTC. Only proxy traffic since monitoring started is counted.")))],
-    [i18n("اتصال‌های فعال","Active connections"),"paths",netCard(i18n("اتصال‌های فعال","Active connections"),flowCount,netField(i18n("جست‌وجوی مقصد، پورت یا خروجی","Search destination, port or exit"),query),msg,flows,
+    [i18n("اتصال‌های فعال","Active connections"),"paths",netCard(i18n("اتصال‌های فعال","Active connections"),flowCount,h("div",{class:"usage-filters"},netField(i18n("جست‌وجوی مقصد، پورت یا خروجی","Search destination, port or exit"),query),netField(i18n("خروجی","Exit"),flowExit)),msg,flows,
       netNote(i18n("مقصد اتصال فقط در حافظه می‌ماند. بستن اتصال، مانع اتصال دوبارهٔ برنامه نمی‌شود.","Destinations are held in memory only. Disconnected apps can reconnect.")))],
     [i18n("تاریخچهٔ IP","IP history"),"dns",netCard(i18n("تغییر نشانی خروجی","Exit IP changes"),netField(i18n("گذرگاه","Exit"),ipExit),ipRows,
       netNote(i18n("تا ۵۰۰ تغییر آخر در زمان آزمون موفق گذرگاه‌ها ثبت می‌شود.","Up to 500 recent IP changes from successful checks.")))],
@@ -190,7 +193,8 @@ function viewObserve(){
   }
   function showFlows(){
     if(!data||flows.contains(document.activeElement))return;
-    const list=data.flows.filter(f=>[f.host,f.port,routeName(f.exit),f.network].join(" ").toLowerCase().includes(query.value.trim().toLowerCase()));
+    const offset=flows.scrollTop;
+    const list=data.flows.filter(f=>(!flowExit.value||f.exit===flowExit.value)&&[f.host,f.port,routeName(f.exit),f.network].join(" ").toLowerCase().includes(query.value.trim().toLowerCase()));
     flowCount.textContent=i18n(`${fa(data.count)} اتصال · نمایش ${fa(list.length)} مورد`,`${fa(data.count)} connections · Showing ${fa(list.length)}`)+(data.count>500?i18n(" از ۵۰۰ اتصال نمونه"," from a sample of 500 connections"):"");
     fill(flows,list.length?list.map(f=>{
       const close=netButton(i18n("قطع اتصال","Disconnect"),async()=>{
@@ -204,6 +208,7 @@ function viewObserve(){
         netNote(i18n(`${f.network.toUpperCase()} · ورودی ${f.listener||listener} · ${routeName(f.exit)} · ${fa(f.age)} ثانیه`,`${f.network.toUpperCase()} · Inbound ${f.listener||listener} · ${routeName(f.exit)} · ${fa(f.age)} s`))),
         ltr(`↓ ${volume(f.down)}  ↑ ${volume(f.up)}`),close);
     }):netNote(i18n("اتصالی برای نمایش وجود ندارد.","No active connections.")));
+    flows.scrollTop=offset;
   }
   async function load(){
     if(busy)return;
@@ -211,6 +216,10 @@ function viewObserve(){
     try{
       data=await api("GET","observe");
       if(!page.isConnected)return;
+      const now=performance.now(),totals=data.transferred||[0,0];
+      const speed=i=>previous?volume(Math.max(0,totals[i]-previous.totals[i])*1000/Math.max(1,now-previous.now))+"/s":"—";
+      fill(rates,routeMetric(i18n("دریافت ↓","Download ↓"),ltr(speed(1))),routeMetric(i18n("ارسال ↑","Upload ↑"),ltr(speed(0))),routeMetric(i18n("اتصال فعال","Active connections"),fa(data.count)));
+      previous={now,totals};
       fill(resources,resourcePanel(data));
       smart.textContent=S.settings.smart?i18n("غیرفعال کردن انتخاب هوشمند","Disable smart routing"):i18n("فعال کردن انتخاب هوشمند","Enable smart routing");
       smart.setAttribute("aria-pressed",String(S.settings.smart));

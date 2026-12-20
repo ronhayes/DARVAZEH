@@ -30,12 +30,22 @@ function serviceRoutes(){
     signature=next;
     fill(rows,enabled.length?enabled.map(sv=>{
       const l=liveSvc(sv.id),x=exitOf(l.exit);
+      const mode=sv.priority?.length?sv.priority.map(routeName).join(" → "):sv.pin?i18n("ثابت","Pinned"):i18n("خودکار","Automatic");
+      const result=netOutput();
+      const test=netAction(i18n("بررسی مسیر","Check route"),result,async()=>{
+        const d=await api("POST","routing/test",{Host:sv.domains[0],Port:443,Network:"tcp",Listener:selectedListener});
+        return `${routeName(d.Target)} · ${d.DNS||"—"}`;
+      });
+      const stamp=t=>new Date(t).toLocaleString(LOCALE);
       return h("div",{class:"path-record"},
         h("div",{class:"path-brand"},serviceLogo(sv),h("div",{},h("bdi",{},sv.name),h("small",{},ltr(sv.domains[0])))),
-        h("span",{class:"path-link","data-ok":String(l.state==="ok")},l.reason||i18n("در حال بررسی","Checking")),
+        h("div",{class:"stack"},h("bdi",{dir:"ltr"},mode),h("span",{class:"path-link","data-ok":String(l.state==="ok")},l.reason||i18n("در حال بررسی","Checking")),
+          l.last_failure?h("small",{},i18n("آخرین خطا: ","Last failure: ")+i18n(l.last_failure,l.last_failure.includes("پاسخ")?"No response":"Connection failed")):null,
+          l.last_response?h("small",{},i18n("آخرین پاسخ: ","Last response: ")+routeName(l.last_response_exit)+" · "+stamp(l.last_response)):null),
         h("div",{class:"path-brand"},x?gatewayLogo(x.kind):null,h("div",{},h("bdi",{},x?.name||i18n("بدون مسیر","No route")),
           l.state==="ok"?measuredIP(l.exit):h("small",{},stateWord(sv.id,l.state)||i18n("نامشخص","Unknown")))),
-        netButton(i18n("تنظیم اولویت","Set priority"),()=>openPriority(sv)));
+        h("div",{class:"stack"},netButton(i18n("تنظیم اولویت","Set priority"),()=>openPriority(sv)),test,result,
+          x&&liveExit(x.id).last_success?h("small",{},i18n("آخرین آزمون موفق: ","Last successful check: ")+stamp(liveExit(x.id).last_success)):null));
     }):netNote(i18n("سرویسی روشن نیست.","No services enabled.")));
   }
   refresh();

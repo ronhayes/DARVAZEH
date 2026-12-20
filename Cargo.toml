@@ -1,6 +1,6 @@
 [package]
 name = "darvazeh"
-version = "1.1.2"
+version = "1.1.3"
 edition = "2021"
 rust-version = "1.85"
 description = "DARVAZEH: free exits (WARP, the server's own IPv4/IPv6, any proxy) for AI services"
@@ -20,7 +20,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-thiserror = "2"
 async-trait = "0.1"
 futures = "0.3"
 bytes = "1"
@@ -33,7 +32,7 @@ rand = "0.8"
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
 ipnet = "2"
-rust-embed = { version = "8", features = ["debug-embed"] }
+flate2 = "1"
 mime_guess = "2"
 
 # TLS / HTTP client
@@ -52,4 +51,10 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "log"
 md5 = "0.8"
 sha1 = "0.11"
 url = "2.5"
-x25519-dalek = "2"
+
+[build-dependencies]
+flate2 = "1"
+
+[profile.release]
+strip = "symbols"
+debug = false

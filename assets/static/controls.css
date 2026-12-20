@@ -65,3 +65,81 @@
   .connect-banner .pill {font-size:.8rem;padding-inline:10px}
   .guide-steps li {grid-template-columns:28px minmax(0,1fr);gap:9px;font-size:.9rem}
 }
+#issues{margin:1rem 0;padding:1rem;border:1px solid currentColor;border-inline-start:5px solid #ba792c;border-radius:12px;overflow-wrap:anywhere}
+#issues>.net-row{justify-content:space-between;align-items:center}
+#issue-list article{padding-block:.8rem;border-top:1px solid #ad8c6355}
+#issue-list{margin-top:.7rem}
+#issue-list a{color:inherit;text-decoration:underline}
+#exit-form textarea,#exit-form input[type=file],.path-record>.stack{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.file-picker{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;min-width:0}
+.picker-row{position:relative;display:flex;align-items:center;gap:12px;padding:6px 7px;min-width:0;border:1px solid var(--card-edge);border-radius:6px;background:var(--tile);cursor:pointer}
+.picker-row input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:1}
+.picker-row .pill{flex:none;min-height:40px;height:40px;padding-inline:13px}
+.picker-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:.86rem}
+.picker-type{margin-inline-start:auto;padding-inline:6px;color:var(--gilt);font-size:.82rem}
+.picker-row.has-file .picker-name{color:inherit}
+.picker-row.has-file .picker-type{display:none}
+.picker-row:hover,.picker-row:focus-within{border-color:var(--gilt)}
+.picker-row:focus-within{outline:2px solid var(--gilt);outline-offset:2px}
+.picker-row:hover .pill{background:#ffe4aa;color:#113537}
+.picker-row:active .pill{transform:translateY(1px)}
+.picker-row:has(:disabled){opacity:.6;cursor:progress}
+@media(max-width:480px){
+  .picker-row{gap:7px;padding:5px}
+  .picker-row .pill{padding-inline:8px;font-size:.82rem}
+  .picker-row .picker-type{display:none}
+  .picker-name{font-size:.78rem}
+}
+
+/* Brass edge, enamel face and a fine inset line on panel actions. */
+body :where(.pill,.round,.menu button,.control-nav button,.route-nav button,.service-filters button) {
+  --face:linear-gradient(#215550,#123936);
+  --rim:#b88c4e;
+  --inlay:#e7bd747d;
+  --label:#fff0cb;
+}
+body :is(.pill,.round,.royal .exit-card .more,.menu button:hover,
+  :is(.control-nav,.route-nav,.service-filters) button[aria-pressed=true]) {
+  background:var(--face);color:var(--label);
+  border:1px solid var(--rim);border-radius:7px;
+  box-shadow:inset 0 1px #fff3,0 2px 0 #39250f42;
+  backdrop-filter:none;
+}
+body :is(.pill,.round)::before {
+  content:"";position:absolute;inset:3px;pointer-events:none;
+  border:1px solid var(--inlay);border-radius:3px;
+  background:linear-gradient(135deg,var(--inlay) 3px,transparent 3px),
+    linear-gradient(225deg,var(--inlay) 3px,transparent 3px),
+    linear-gradient(315deg,var(--inlay) 3px,transparent 3px),
+    linear-gradient(45deg,var(--inlay) 3px,transparent 3px);
+}
+body .pill {justify-content:center;text-align:center;max-width:100%;height:auto;white-space:normal;line-height:1.5;padding-block:7px}
+body .pill svg {flex:none}
+body :is(.pill.dark,.pill.yellow,.chapter .pill,.road-copy .pill:first-child,
+  #release-banner .pill,.pill[aria-pressed=true]) {
+  --face:linear-gradient(#f9dfa4,#eac07b 65%,#deb16a);
+  --rim:#946428;--inlay:#8b5f2c91;--label:#173332;
+  background:var(--face);color:var(--label);border:1px solid var(--rim);
+}
+body :is(.pill.ghost,.round[data-close]){
+  --face:var(--card-solid);--label:var(--ink);--inlay:var(--card-edge);
+}
+body :is(.pill.danger,.observe-list .pill,.menu button.danger:hover){
+  --face:linear-gradient(#943e35,#712e29);--label:#fff4de;--rim:#a66a48;--inlay:#ffc99580;
+  color:var(--label);background:var(--face);
+}
+body :is(.control-nav,.route-nav,.service-filters,.choice) button[aria-pressed=true] {
+  border:1px solid #bd9458;border-radius:6px;box-shadow:inset 0 0 0 3px #d2a56130;
+}
+@media(hover:hover){
+  body :is(.pill,.round):enabled:hover,body a.pill:hover,.picker-row:hover .pill.dark {
+    background:var(--face);color:var(--label);filter:brightness(1.13);
+    --inlay:var(--rim);
+  }
+}
+body :is(.pill,.round):focus-visible {outline:3px solid var(--gilt);outline-offset:3px}
+body :is(.pill,.round):enabled:active {transform:translateY(1px);box-shadow:inset 0 2px 5px #0004}
+body :is(.pill,.round):disabled {transform:none;filter:grayscale(.65);box-shadow:none}
+@media(prefers-reduced-motion:reduce){
+  body :is(.pill,.round,.menu button){transition:none;transform:none!important}
+}

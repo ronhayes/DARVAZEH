@@ -65,6 +65,7 @@ pub async fn new(e: &Exit, o: &Options) -> Result<Arc<dyn Dialer>, String> {
         }
         config::DIRECT4 => Ok(Arc::new(Direct { family: 4 })),
         config::DIRECT6 => Ok(Arc::new(Direct { family: 6 })),
+        config::WG | config::PROTON => warp::start_conf(&e.key).await,
         config::WARP => match &e.account {
             None => Err("no WARP account yet".into()),
             Some(a) => warp::start(a).await,

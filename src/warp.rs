@@ -26,6 +26,7 @@ const CLIENT_VERSION: &str = "a-6.11-2223";
 const USER_AGENT: &str = "okhttp/3.12.1";
 const FALLBACK_ENDPOINT: &str = "162.159.192.1:2408";
 
+
 fn b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }
@@ -41,12 +42,7 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "i/o timeout")
 }
 fn short(s: &str) -> String {
-    let t = s.trim();
-    if t.len() > 200 {
-        t[..200].to_string()
-    } else {
-        t.to_string()
-    }
+    s.trim().chars().take(200).collect()
 }
 
 #[derive(Deserialize)]
@@ -59,8 +55,6 @@ struct RegResponse {
 }
 #[derive(Deserialize, Default)]
 struct RegAccount {
-    #[serde(default)]
-    account_type: String,
     #[serde(default)]
     warp_plus: bool,
 }
@@ -135,36 +129,6 @@ async fn call<T: for<'de> Deserialize<'de>>(
         ));
     }
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
-}
-
-async fn call_empty(
-    c: &reqwest::Client,
-    method: reqwest::Method,
-    url: &str,
-    token: &str,
-    body: Option<serde_json::Value>,
-) -> Result<(), String> {
-    let mut req = c
-        .request(method, url)
-        .header("CF-Client-Version", CLIENT_VERSION)
-        .header("Content-Type", "application/json; charset=UTF-8");
-    if !token.is_empty() {
-        req = req.header("Authorization", format!("Bearer {}", token));
-    }
-    if let Some(b) = body {
-        req = req.json(&b);
-    }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!(
-            "WARP API {}: {}",
-            status,
-            short(&String::from_utf8_lossy(&bytes))
-        ));
-    }
-    Ok(())
 }
 
 pub async fn register(license: &str) -> Result<config::WarpAccount, String> {
@@ -424,6 +388,7 @@ struct TcpEntry {
 }
 
 enum Cmd {
+    RefreshPeer,
     Tcp {
         addr: SocketAddr,
         datagram: bool,
@@ -432,7 +397,132 @@ enum Cmd {
     },
 }
 
+pub struct PeerConfig {
+    secret: [u8;32],
+    public: [u8;32],
+    psk: Option<[u8;32]>,
+    endpoint: String,
+    v4: Option<IpAddr>,
+    v6: Option<IpAddr>,
+    dns: IpAddr,
+    allowed: Vec<ipnet::IpNet>,
+    keepalive: Option<u16>,
+}
+
+impl PeerConfig {
+    fn permits(&self, ip: IpAddr) -> bool {
+        (if ip.is_ipv4() { self.v4 } else { self.v6 }).is_some()
+            && self.allowed.iter().any(|net| net.contains(&ip))
+    }
+}
+
+// Import data only. Never pass the file to wg-quick or a shell.
+pub fn parse_conf(raw: &str) -> Result<PeerConfig,String> {
+    const BAD: &str = "Invalid WireGuard configuration";
+    if raw.len() > 65536 { return Err(BAD.into()); }
+    let mut fields = HashMap::new();
+    let mut section = 0;
+    for line in raw.trim_start_matches('\u{feff}').lines() {
+        let line = line.split('#').next().unwrap().trim();
+        match line {
+            "" => continue,
+            "[Interface]" if section == 0 => { section = 1; continue; }
+            "[Peer]" if section == 1 => { section = 2; continue; }
+            _ => {}
+        }
+        let (key,value) = line.split_once('=').ok_or(BAD)?;
+        let (key,value) = (key.trim(),value.trim());
+        if !matches!((section,key),
+            (1,"PrivateKey"|"Address"|"DNS"|"MTU") |
+            (2,"PublicKey"|"PresharedKey"|"AllowedIPs"|"Endpoint"|"PersistentKeepalive"))
+            || value.is_empty() || fields.insert(key,value).is_some() {
+            return Err("Unsupported or duplicate WireGuard field".into());
+        }
+    }
+    let get = |key: &str| fields.get(key).copied().ok_or(BAD);
+    let key = |s: &str| key32(s).ok().filter(|v| *v != [0;32]).ok_or(BAD);
+    let endpoint = get("Endpoint")?;
+    let (host,port) = config::split_host_port(endpoint).map_err(|_| BAD)?;
+    if port.parse::<u16>().unwrap_or(0)==0 || host.is_empty() ||
+        (host.parse::<IpAddr>().is_err() && !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))) {
+        return Err(BAD.into());
+    }
+    if fields.get("MTU").is_some_and(|s| s.parse::<u16>().unwrap_or(0)<1280) {
+        return Err("WireGuard MTU must support 1280 bytes".into());
+    }
+    let (mut v4,mut v6) = (None,None);
+    for addr in get("Address")?.split(',').map(str::trim) {
+        let ip = addr.parse::<ipnet::IpNet>().map(|a|a.addr()).or_else(|_|addr.parse::<IpAddr>()).map_err(|_|BAD)?;
+        let slot = if ip.is_ipv4(){&mut v4}else{&mut v6};
+        if ip.is_unspecified() || ip.is_multicast() || slot.replace(ip).is_some() { return Err(BAD.into()); }
+    }
+    let allowed = get("AllowedIPs")?.split(',').map(|s|s.trim().parse())
+        .collect::<Result<Vec<ipnet::IpNet>,_>>().map_err(|_|BAD)?;
+    let dns = fields.get("DNS").copied().unwrap_or(if v4.is_some() {"1.1.1.1"} else {"2606:4700:4700::1111"})
+        .split(',').map(|s|s.trim().parse::<IpAddr>()).collect::<Result<Vec<_>,_>>().map_err(|_|BAD)?
+        .into_iter().find(|ip| ip.is_ipv4() == v4.is_some() && allowed.iter().any(|net|net.contains(ip)))
+        .ok_or("DNS must be reachable inside WireGuard")?;
+    Ok(PeerConfig {
+        secret:key(get("PrivateKey")?)?, public:key(get("PublicKey")?)?,
+        psk:fields.get("PresharedKey").map(|s|key(s)).transpose()?,
+        endpoint:endpoint.into(), v4,v6,dns,allowed,
+        keepalive:fields.get("PersistentKeepalive").map(|s|s.parse::<u16>()).transpose().map_err(|_|BAD)?.filter(|v| *v>0),
+    })
+}
+
+const SAVED_KEY: &str = "********";
+
+fn conf_field(line: &str) -> Option<(&str, &str)> {
+    let (name, value) = line.split('#').next()?.split_once('=')?;
+    Some((name.trim(), value.trim()))
+}
+
+pub fn editable_conf(raw: &str) -> String {
+    raw.trim_start_matches('\u{feff}').lines().filter_map(|line| {
+        let line = line.split('#').next()?.trim();
+        match line {
+            "[Interface]" | "[Peer]" => Some(line.to_owned()),
+            _ => {
+                let (name, value) = conf_field(line)?;
+                match name {
+                    "PrivateKey" | "PresharedKey" => Some(format!("{name} = {SAVED_KEY}")),
+                    "Address" | "DNS" | "MTU" | "PublicKey" | "AllowedIPs" | "Endpoint"
+                    | "PersistentKeepalive" => Some(format!("{name} = {value}")),
+                    _ => None,
+                }
+            }
+        }
+    }).collect::<Vec<_>>().join("\n")
+}
+
+pub fn merge_conf(raw: &str, saved: &str) -> Result<String, String> {
+    if raw.len() > 65536 { return Err("Invalid WireGuard configuration".into()); }
+    let mut lines = Vec::new();
+    for line in raw.lines() {
+        if let Some((name @ ("PrivateKey" | "PresharedKey"), SAVED_KEY)) = conf_field(line) {
+            let (_, secret) = saved.lines().filter_map(conf_field)
+                .find(|(key, _)| *key == name).ok_or("Missing WireGuard key")?;
+            lines.push(format!("{name} = {secret}"));
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    let result = lines.join("\n");
+    parse_conf(&result)?;
+    Ok(result)
+}
+
+pub async fn start_conf(raw:&str) -> Result<Arc<dyn Dialer>,String> {
+    let peer = parse_conf(raw)?;
+    let endpoint = tokio::time::timeout(Duration::from_secs(4),tokio::net::lookup_host(peer.endpoint.as_str()))
+        .await.ok().and_then(Result::ok).and_then(|mut ips|ips.next()).ok_or("WireGuard endpoint unavailable")?;
+    let tunnel = Tunn::new(peer.secret.into(),peer.public.into(),peer.psk,peer.keepalive,rand::rngs::OsRng.next_u32(),None);
+    launch(tunnel,endpoint,peer.v4.or(peer.v6).unwrap(),peer.v6,Some(peer))
+}
+
 pub struct WarpDialer {
+    peer: Option<PeerConfig>,
+    established: Arc<AtomicBool>,
     tx: mpsc::Sender<Cmd>,
     notify: Arc<Notify>,
     dead: Arc<AtomicBool>,
@@ -440,6 +530,9 @@ pub struct WarpDialer {
 
 impl WarpDialer {
     async fn open(&self, addr: SocketAddr, datagram: bool) -> io::Result<TcpPipe> {
+        if self.peer.as_ref().is_some_and(|p| !p.permits(addr.ip())) {
+            return Err(other("Destination outside WireGuard AllowedIPs"));
+        }
         if self.dead.load(Ordering::SeqCst) {
             return Err(other("WARP tunnel is not running"));
         }
@@ -468,24 +561,59 @@ impl WarpDialer {
 }
 #[async_trait]
 impl Dialer for WarpDialer {
-    async fn dial(&self, network: &str, addr: &str) -> io::Result<BoxStream> {
+    fn uses_tunnel_dns(&self)->bool { self.peer.is_some() }
+    async fn tunnel_dns(&self, host:&str) -> io::Result<IpAddr> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = self.peer.as_ref().map(|p|p.dns).unwrap_or(IpAddr::from([1,1,1,1]));
+        let mut dns = self.open(SocketAddr::new(server,53),true).await?;
+        let query = crate::policy::dns_query(host,if server.is_ipv4(){1}else{28});
+        dns.write_all(&query).await?;
+        let mut buf = [0;2048];
+        // A restarted peer can forget an otherwise current session. Retry
+        // only the DNS lookup, within the original five-second budget.
+        let n = tokio::time::timeout(Duration::from_secs(5), async {
+            if let Ok(result) = tokio::time::timeout(
+                Duration::from_secs(2), dns.read(&mut buf)
+            ).await {
+                return result;
+            }
+            if self.tx.try_send(Cmd::RefreshPeer).is_ok() {
+                self.notify.notify_one();
+            }
+            // The peer may still be completing its own scheduled handshake.
+            for delay in [500, 1500] {
+                if let Ok(result) = tokio::time::timeout(
+                    Duration::from_millis(delay), dns.read(&mut buf)
+                ).await {
+                    return result;
+                }
+                // A stale UDP mapping can discard every response on this port.
+                // Keep the same in-tunnel resolver and use a fresh source port.
+                dns = self.open(SocketAddr::new(server,53),true).await?;
+                dns.write_all(&query).await?;
+            }
+            dns.read(&mut buf).await
+        }).await.map_err(|_| {
+            if self.peer.is_some() && !self.established.load(Ordering::Relaxed) {
+                other("پاسخی به برقراری تونل WireGuard نرسید")
+            } else {
+                other("DNS داخل تونل پاسخ نداد")
+            }
+        })??;
+        if n < query.len() || buf[..2]!=query[..2] || buf[2]&0xfa!=0x80 || buf[3]&15!=0 ||
+            buf[4..6]!=[0,1] || buf[12..query.len()]!=query[12..] {
+            return Err(other("DNS بدون پاسخ"));
+        }
+        crate::policy::parse_dns_answers(&buf[..n]).into_iter()
+            .find(|ip|ip.is_ipv4()==server.is_ipv4() && self.peer.as_ref().is_none_or(|p|p.permits(*ip)))
+            .ok_or_else(||other("DNS بدون پاسخ"))
+    }
+    async fn dial(&self, network: &str, addr: &str) -> io::Result<BoxStream> {
         let dest = if let Ok(a) = addr.parse::<SocketAddr>() {
             a
         } else {
             let (host, port) = config::split_host_port(addr).map_err(other)?;
-            let mut dns = self.open("1.1.1.1:53".parse().unwrap(), true).await?;
-            let query = crate::policy::dns_query(&host, 1);
-            dns.write_all(&query).await?;
-            let mut buf = [0; 2048];
-            let n = tokio::time::timeout(Duration::from_secs(5), dns.read(&mut buf)).await??;
-            if n < 12 || buf[..2] != query[..2] {
-                return Err(other("DNS بدون پاسخ"));
-            }
-            let ip = crate::policy::parse_dns_answers(&buf[..n])
-                .into_iter()
-                .next()
-                .ok_or_else(|| other("DNS بدون پاسخ"))?;
+            let ip = self.tunnel_dns(&host).await?;
             SocketAddr::new(ip, port.parse().map_err(|_| other("invalid port"))?)
         };
         Ok(Box::new(self.open(dest, network == "udp").await?))
@@ -521,11 +649,17 @@ pub async fn start(account: &config::WarpAccount) -> Result<Arc<dyn Dialer>, Str
         None,
     );
 
+    launch(tunn,endpoint_addr,v4,v6,None)
+}
+
+fn launch(tunn:Tunn, endpoint_addr:SocketAddr, v4:IpAddr, v6:Option<IpAddr>, peer:Option<PeerConfig>) -> Result<Arc<dyn Dialer>,String> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>(64);
     let notify = Arc::new(Notify::new());
     let dead = Arc::new(AtomicBool::new(false));
     let notify2 = notify.clone();
     let dead2 = dead.clone();
+    let established = Arc::new(AtomicBool::new(false));
+    let handshake = established.clone();
 
     std::thread::Builder::new()
         .name("warp-stack".into())
@@ -543,6 +677,7 @@ pub async fn start(account: &config::WarpAccount) -> Result<Arc<dyn Dialer>, Str
                     cmd_rx,
                     notify2.clone(),
                     dead2.clone(),
+                    handshake,
                 )
                 .await
                 {
@@ -555,6 +690,8 @@ pub async fn start(account: &config::WarpAccount) -> Result<Arc<dyn Dialer>, Str
         .map_err(|e| e.to_string())?;
 
     Ok(Arc::new(WarpDialer {
+        peer,
+        established,
         tx: cmd_tx,
         notify,
         dead,
@@ -569,6 +706,7 @@ async fn run_stack(
     mut cmd_rx: mpsc::Receiver<Cmd>,
     notify: Arc<Notify>,
     dead: Arc<AtomicBool>,
+    established: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let udp = UdpSocket::bind(if endpoint.is_ipv4() {
         "0.0.0.0:0"
@@ -616,6 +754,7 @@ async fn run_stack(
     let mut scratch = [0u8; 65535];
 
     handshake_tick(&mut tunn, &udp, &mut out_buf).await;
+    let mut last_refresh = std::time::Instant::now();
 
     loop {
         if dead.load(Ordering::SeqCst) {
@@ -623,6 +762,12 @@ async fn run_stack(
         }
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
+                Cmd::RefreshPeer => {
+                    if last_refresh.elapsed() >= Duration::from_secs(5) {
+                        handshake_tick(&mut tunn, &udp, &mut out_buf).await;
+                        last_refresh = std::time::Instant::now();
+                    }
+                }
                 Cmd::Tcp {
                     addr,
                     datagram,
@@ -647,6 +792,9 @@ async fn run_stack(
             match udp.try_recv(&mut udp_buf) {
                 Ok(n) => {
                     handle_wg_in(&mut tunn, &udp, &udp_buf[..n], &mut dev, &mut out_buf).await;
+                    if !established.load(Ordering::Relaxed) && tunn.time_since_last_handshake().is_some() {
+                        established.store(true, Ordering::Relaxed);
+                    }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => break,
@@ -878,3 +1026,4 @@ fn handle_tcp_connect(
         tail: bytes::Bytes::new(),
     })
 }
+

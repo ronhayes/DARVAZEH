@@ -626,3 +626,4 @@ pub fn visible(body: &str) -> (String, String) {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (title.trim().to_string(), collapsed)
 }
+

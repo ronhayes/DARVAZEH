@@ -81,7 +81,7 @@ pub struct Query {
 #[serde(default, rename_all = "PascalCase")]
 pub struct Decision {
     #[serde(skip)]
-    pub priority_service: Option<String>,
+    pub failover_service: Option<String>,
     pub target: String,
     pub reason: String,
     /// Stable decision stage for the route preview, independent of rule names.
@@ -267,7 +267,7 @@ impl Rule {
 pub enum ServiceRoute {
     Priority(String, String),
     Pinned(String),
-    Automatic(String),
+    Automatic(String, String),
 }
 
 impl Profile {
@@ -313,7 +313,7 @@ impl Profile {
             .enumerate()
             .find(|(_, r)| r.matches(&q, ip));
         if let Some((i, r)) = manual {
-            if r.target == "block" || matches!(route, None | Some(ServiceRoute::Automatic(_))) {
+            if r.target == "block" || matches!(route, None | Some(ServiceRoute::Automatic(..))) {
                 return Decision {
                     target: r.target.clone(),
                     reason: r.name.clone(),
@@ -334,13 +334,19 @@ impl Profile {
                         }
                         .into(),
                         target,
-                        priority_service: Some(id),
+                        failover_service: Some(id),
                         stage: "selection".into(),
                         ..Default::default()
                     };
                 }
                 ServiceRoute::Pinned(id) => (id, "selection", "مسیر ثابت جدول دسترسی"),
-                ServiceRoute::Automatic(id) => (id, "automatic", "مسیر هوشمند سرویس"),
+                ServiceRoute::Automatic(id, target) => return Decision {
+                    target,
+                    failover_service: Some(id),
+                    stage: "automatic".into(),
+                    reason: "مسیر هوشمند سرویس".into(),
+                    ..Default::default()
+                },
             };
             return Decision {
                 target,
@@ -426,6 +432,11 @@ fn is_global_unicast(ip: IpAddr) -> bool {
 // --- DNS ---------------------------------------------------------------
 
 pub(crate) fn parse_dns_answers(packet: &[u8]) -> Vec<IpAddr> {
+    let mut ttl = u32::MAX;
+    answers_with_ttl(packet, &mut ttl)
+}
+
+fn answers_with_ttl(packet: &[u8], min_ttl: &mut u32) -> Vec<IpAddr> {
     let mut out = Vec::new();
     if packet.len() < 12 {
         return out;
@@ -478,7 +489,7 @@ pub(crate) fn parse_dns_answers(packet: &[u8]) -> Vec<IpAddr> {
         if pos + rdlen > packet.len() {
             break;
         }
-        let _ = ttl;
+        *min_ttl = (*min_ttl).min(ttl);
         if class == 1 {
             if typ == 1 && rdlen == 4 {
                 out.push(IpAddr::V4(Ipv4Addr::new(
@@ -516,7 +527,21 @@ pub(crate) fn dns_query(host: &str, qtype: u16) -> Vec<u8> {
     b
 }
 
+type DnsCache = HashMap<(String, String), (std::time::Instant, Vec<IpAddr>)>;
+static DNS_CACHE: OnceLock<Mutex<DnsCache>> = OnceLock::new();
+
 async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
+    let host = host.trim_end_matches('.');
+    if host.len() > 253 || host.split('.').any(|s| s.is_empty() || s.len() > 63) {
+        return Err("invalid DNS name".into());
+    }
+    let key = (server.to_owned(), host.to_ascii_lowercase());
+    let cache = DNS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = std::time::Instant::now();
+    if let Some((_, ips)) = cache.lock().unwrap().get(&key).filter(|(expiry, _)| *expiry > now) {
+        return Ok(ips.clone());
+    }
+    let mut ttl = 60;
     let sock = UdpSocket::bind(if server.contains(':') {
         "[::]:0"
     } else {
@@ -527,11 +552,12 @@ async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
     sock.connect((server, 53))
         .await
         .map_err(|e| e.to_string())?;
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     let mut out = Vec::new();
     for qtype in [1u16, 28u16] {
-        let q = dns_query(host, qtype);
-        ids.insert([q[0], q[1]]);
+        let mut q = dns_query(host, qtype);
+        while ids.contains_key(&[q[0], q[1]]) { q = dns_query(host, qtype); }
+        ids.insert([q[0], q[1]], q[12..].to_vec());
         sock.send(&q).await.map_err(|e| e.to_string())?;
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(3500);
@@ -544,11 +570,15 @@ async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
         }
         match tokio::time::timeout(deadline - now, sock.recv(&mut buf)).await {
             Ok(Ok(n)) => {
-                if n < 12 || buf[2] & 0x80 == 0 || !ids.remove(&[buf[0], buf[1]]) {
+                let id = [buf[0], buf[1]];
+                if n < 12 || buf[2] & 0xfa != 0x80 || buf[4..6] != [0,1]
+                    || !ids.get(&id).is_some_and(|q| buf[12..n].starts_with(q)) {
                     continue;
                 }
+                ids.remove(&id);
                 got += 1;
-                for ip in parse_dns_answers(&buf[..n]) {
+                if buf[3] & 15 != 0 { ttl = 0; continue; }
+                for ip in answers_with_ttl(&buf[..n], &mut ttl) {
                     if !out.contains(&ip) {
                         out.push(ip);
                     }
@@ -560,6 +590,18 @@ async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
     if out.is_empty() {
         Err("no such host".to_string())
     } else {
+        if ttl > 0 && got == 2 {
+            let mut entries = cache.lock().unwrap();
+            if entries.len() >= 512 {
+                entries.retain(|_, (expiry, _)| *expiry > now);
+                if entries.len() >= 512 {
+                    if let Some(oldest) = entries.iter().min_by_key(|(_, (expiry, _))| *expiry).map(|(k, _)| k.clone()) {
+                        entries.remove(&oldest);
+                    }
+                }
+            }
+            entries.insert(key, (now + Duration::from_secs(ttl.into()), out.clone()));
+        }
         Ok(out)
     }
 }
@@ -752,7 +794,7 @@ impl Config {
                     target: "block".into(),
                     reason: "حفاظت شبکه داخلی".into(),
                     stage: "protection".into(),
-                    priority_service: None,
+                    failover_service: None,
                     address: ip.to_string(),
                     dns: label,
                     index: 0,
@@ -794,6 +836,8 @@ impl Config {
                 && kind != "direct4"
                 && kind != "direct6"
                 && kind != "warp"
+                && kind != "wireguard"
+                && kind != "proton"
             {
                 d.target = "block".into();
                 d.reason += " · این خروجی UDP ندارد";
@@ -807,16 +851,23 @@ impl Config {
 
 // --- Geodata -----------------------------------------------------------
 
-const GEOSITE: &[u8] = include_bytes!("../assets/geosite.dat");
-const GEOIP: &[u8] = include_bytes!("../assets/geoip.dat");
+type GeoIndex = &'static [(&'static str, usize, usize)];
+static GEOSITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/geosite.gz"));
+static GEOIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/geoip.gz"));
+static SITE_INDEX: GeoIndex = include!(concat!(env!("OUT_DIR"), "/geosite.rs"));
+static IP_INDEX: GeoIndex = include!(concat!(env!("OUT_DIR"), "/geoip.rs"));
 
 /// Returns only a named public data asset, never a user-supplied path.
-pub fn file(name: &str) -> Option<&'static [u8]> {
+fn packed(name: &str) -> Option<(&'static [u8], GeoIndex)> {
     match name {
-        "geosite.dat" => Some(GEOSITE),
-        "geoip.dat" => Some(GEOIP),
+        "geosite.dat" => Some((GEOSITE, SITE_INDEX)),
+        "geoip.dat" => Some((GEOIP, IP_INDEX)),
         _ => None,
     }
+}
+
+pub fn file(name: &str) -> Option<flate2::read::MultiGzDecoder<&'static [u8]>> {
+    packed(name).map(|(bytes, _)| flate2::read::MultiGzDecoder::new(bytes))
 }
 
 #[derive(Default)]
@@ -978,8 +1029,16 @@ fn lookup(expr: &str, is_ip: bool) -> Result<Arc<Collection>, String> {
     if let Some(c) = cache.lock().unwrap().get(&key) {
         return Ok(c.clone());
     }
-    let mut data: Option<std::borrow::Cow<'static, [u8]>> =
-        file(name).map(std::borrow::Cow::Borrowed);
+    let mut data = None;
+    if let Some((bytes, index)) = packed(name) {
+        use std::io::Read;
+        let &(_, start, end) = index.iter().find(|(key, _, _)| key.eq_ignore_ascii_case(&tag))
+            .ok_or_else(|| format!("فهرست {} در {} پیدا نشد", tag, name))?;
+        let mut group = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[start..end])
+            .read_to_end(&mut group).map_err(|e| e.to_string())?;
+        data = Some(group);
+    }
     if data.is_none() {
         let geo_dir = GEO_DIR
             .get_or_init(|| Mutex::new(String::new()))
@@ -994,7 +1053,7 @@ fn lookup(expr: &str, is_ip: bool) -> Result<Arc<Collection>, String> {
             if let Ok(st) = std::fs::symlink_metadata(&path) {
                 if st.file_type().is_file() && st.len() <= 64 << 20 {
                     if let Ok(b) = std::fs::read(&path) {
-                        data = Some(std::borrow::Cow::Owned(b));
+                        data = Some(b);
                         break;
                     }
                 }
@@ -1106,3 +1165,4 @@ fn lookup(expr: &str, is_ip: bool) -> Result<Arc<Collection>, String> {
     cache.lock().unwrap().insert(key, c.clone());
     Ok(c)
 }
+

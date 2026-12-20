@@ -159,12 +159,25 @@ const ICON = {
 };
 const icon = (name) => art(ICON[name]);
 
-const serviceBrands = new Set(["chatgpt","claude","gemini","copilot","perplexity","grok","youtube","instagram"]);
+const serviceBrands = new Map([
+  ["chatgpt","chatgpt.com/cdn/assets/startup-v2/optimized/assets/favicon-48x48.7d42b2e65f.png"],
+  ["claude","claude.ai/favicon.ico"],
+  ["gemini","www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png"],
+  ["copilot","copilot.microsoft.com/favicon.ico"],
+  ["perplexity","www.perplexity.ai/favicon.ico"],
+  ["grok","grok.com/favicon.ico"],
+  ["youtube","www.youtube.com/favicon.ico"],
+  ["instagram","static.cdninstagram.com/rsrc.php/yr/r/rzWiSjZRxk5.webp"]
+]);
+const logoRetry = new Map();
 function serviceLogo(sv){
   const badge=h("span",{class:"svc-avatar service-brand","aria-hidden":"true"});
   const fallback=()=>badge.textContent=[...sv.name].slice(0,2).join("").toUpperCase();
   if(serviceBrands.has(sv.id)){
-    badge.append(h("img",{src:`brands/${sv.id}.svg`,width:30,height:30,alt:"",onerror:fallback}));
+    if(logoRetry.get(sv.id)>Date.now())fallback();
+    else badge.append(h("img",{referrerpolicy:"no-referrer",loading:"lazy",decoding:"async",
+      width:30,height:30,alt:"",onerror:()=>{logoRetry.set(sv.id,Date.now()+300000);fallback();},
+      src:"https://"+serviceBrands.get(sv.id).replace(/\.ico$/, ".ico?size=32")}));
   }else if(/^(?:my\s*)?ip(?:\s*check)?$/i.test(sv.name.trim())){
     badge.append(routeIcon("dns"),h("bdi",{class:"ip-mark"},"IP"));
   }else fallback();
@@ -184,6 +197,8 @@ const ui = { selected: undefined, zoom: 1, cx: 500, cy: 197, mapExpanded: false 
 const STATE_WORD = { ok: i18n("باز","Available"), geo: i18n("کشور بسته","Region restricted"), challenge: i18n("کپچا","Challenge"), error: i18n("وصل نشد","Failed"), down: i18n("بسته","Unavailable") };
 const KIND_WORD = { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: "IPv4", direct6: "IPv6", psiphon: i18n("سایفون","Psiphon"), opera: "Opera", ssh: "SSH" };
 KIND_WORD.hola = "Hola";
+KIND_WORD.wireguard = "WireGuard";
+KIND_WORD.proton = KIND_WORD.wireguard; // Existing preview configurations.
 const OPERA_WORD = { EU: i18n("اروپا","Europe"), AS: i18n("آسیا","Asia"), AM: i18n("آمریکا","Americas") };
 // What the small line under an exit's name says about its kind.
 const kindLine = (x) => KIND_WORD[x.kind] + (x.plus ? "+" : "") +
@@ -211,13 +226,17 @@ async function refresh(force) {
 
 function poll() {
   clearTimeout(pollTimer);
-  if(addressChanged)return;
+  if(addressChanged||document.hidden)return;
   const busy = S && (S.live.running || (S.live.exits || []).some((x) => x.checking));
   pollTimer = setTimeout(async () => {
     if (!document.hidden) { try { await refresh(false); } catch {} }
     poll();
   }, busy ? 2000 : 6000);
 }
+document.addEventListener("visibilitychange",()=>{
+  clearTimeout(pollTimer);
+  if(!document.hidden&&S&&!addressChanged)refresh(false).catch(()=>{}).finally(poll);
+});
 
 /* ============================ theme, login ============================ */
 
@@ -230,6 +249,8 @@ $("#theme").addEventListener("click", () => {
 });
 
 function showLogin() {
+  activeIssues.clear();pastIssues.length=0;
+  S=null;
   stopReleaseWatch();
   $("#app").hidden = true;
   $("#login").hidden = false;
@@ -259,7 +280,7 @@ if (!languageSwitch && performance.getEntriesByType("navigation")[0]?.type === "
 }
 function route() {
   if(addressChanged)return;
-  const v = ["#update","#backup"].includes(location.hash) ? "settings" : location.hash.slice(1);
+  const v = ["#update","#backup","#ssl"].includes(location.hash) ? "settings" : location.hash.slice(1);
   if(view==="routing" && v!=="routing" && $(".routing-desk [data-dirty=true]") &&
     !confirm(i18n("صفحهٔ روتینگ را بدون ذخیرهٔ تغییرات ترک می‌کنید؟","Leave Routing without saving changes?"))){
     history.replaceState(null,"","#routing");
@@ -276,6 +297,7 @@ window.addEventListener("hashchange", route);
 // Views with forms are drawn once; the rest redraw on every poll.
 function render(force) {
   if (!S) return;
+  updateIssues();
   const v = $("#view");
   const hasForm = view === "connect" || view === "settings" || view === "routing" || view === "observe";
   if ((!force && hasForm) || (view==="routing" && $(".routing-desk",v))) { updateLive(); return; }
@@ -292,6 +314,7 @@ function render(force) {
     refreshServices();
   } else {
     v.replaceChildren(fn());
+    if(view==="history"&&pastIssues.length)v.prepend(netCard(i18n("مشکلات رفع‌شده در این نشست","Resolved this session"),...pastIssues.map(issueRow)));
   }
   const list = $(".svc-list", v);
   if (list && offset) list.scrollTop = offset;
@@ -304,6 +327,7 @@ function updateLive() {
   $("#check-now").disabled = S.live.running;
   $(".route-work")?.refreshLive?.();
   $(".observatory")?.refreshLive?.();
+  $(".certificate-panel")?.refreshLive?.();
 }
 
 function head(title, sub, ...tools) {
@@ -399,6 +423,8 @@ function exitRow() {
         measuredIP(x.id),
         h("div", { class: "sub" }, exitMeta(x))),
       x.kind==="warp" ? warpRecovery(x) : null,
+      ["wireguard","proton"].includes(x.kind) ? h("button",{type:"button",class:"pill",
+        onclick:()=>openExit(x)},i18n("مشاهده و ویرایش فایل","View and edit file")) : null,
       h("button", { class: "round small more", type: "button", "aria-label": i18n("کارهای ","Actions for ") + x.name, "aria-haspopup": "menu",
         onclick: (ev) => { ev.stopPropagation(); exitMenu(ev.currentTarget, x); } }, icon("dots")));
     row.append(card);
@@ -1181,7 +1207,7 @@ function controlPage(title,banner,sections){
     nav.append(h("button",{type:"button",onclick:()=>show(i)},routeIcon(key),label));
     body.append(node);
   });
-  const initial=location.hash==="#update" ? sections.length-1 : location.hash==="#backup" ? sections.length-2 : 0;
+  const initial=location.hash==="#update" ? sections.length-1 : location.hash==="#backup" ? sections.length-2 : location.hash==="#ssl" ? sections.length-3 : 0;
   show(takePanelIndex(sections.length,initial));
   return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title)),
     banner,h("div",{class:"control-layout"},nav,body));
@@ -1201,7 +1227,7 @@ function connectionGuide(p){
         [h("span",{},i18n("در قسمت Host بنویسید ","Set Host to "),ltr("127.0.0.1"),i18n(" و در Port عدد "," and Port to "),ltr(p.port),i18n(" را وارد کنید. ",". "),auth)],
         [i18n("برای اجرای قوانین دامنه، در صورت پشتیبانی گزینهٔ «DNS از طریق پروکسی» را روشن کنید. تنظیمات را ذخیره کنید و یک سایت را باز کنید.","Enable proxy DNS if available for domain rules. Save and open a site.")]),
       h("div",{class:"guide-tip"},i18n("روی گوشی یا کامپیوتر دیگر، 127.0.0.1 به همان دستگاه اشاره می‌کند. برای اتصال از راه دور، راهنمای «دستگاه دیگر» را ببینید.","On another device, 127.0.0.1 points to that device. See Another device for remote access.")),
-      netNote(i18n("انتقال UDP فقط از طریق SOCKS5 و با خروجی مستقیم، IPv4، IPv6 یا WARP پشتیبانی می‌شود.","UDP requires SOCKS5 and a direct, IPv4, IPv6 or WARP exit.")))],
+      netNote(i18n("برای UDP از SOCKS5 با مسیر مستقیم، IPv4، IPv6، WARP یا WireGuard استفاده کنید.","UDP requires SOCKS5 with direct routing, IPv4, IPv6, WARP or WireGuard.")))],
     [i18n("Xray و 3x-ui","Xray and 3x-ui"),"layers",h("div",{class:"stack"},netCard(i18n("اتصال Xray روی همین سرور","Connect Xray on this server"),
       netNote(i18n("از تنظیمات فعلی Xray نسخهٔ پشتیبان بگیرید. برای تنظیم دستی مراحل زیر را دنبال کنید یا از ابزار ادغام پایین صفحه استفاده کنید.","Back up Xray first. Follow the steps below or use the merge tool.")),
       steps([i18n("در تنظیمات Xray، بخش Outbounds، یک خروجی جدید بسازید و JSON را وارد کنید. خروجی پیش‌فرض را حفظ کنید.","In Xray Outbounds, add a new outbound and paste the JSON. Keep the default outbound."),
@@ -1336,7 +1362,7 @@ function backupPanel(){
   const current=h("input",{type:"password",id:"restore-password",dir:"ltr",autocomplete:"current-password",required:true});
   const apply=h("button",{id:"restore-submit",type:"submit",class:"pill dark"},i18n("بازیابی تنظیمات","Restore settings"));
   const result=netOutput();
-  const restore=h("form",{class:"form"},netField(i18n("فایل پشتیبان JSON","JSON backup"),file),
+  const restore=h("form",{class:"form"},filePicker(file,i18n("فایل پشتیبان JSON","JSON backup"),".json"),
     netField(i18n("رمز فعلی پنل","Current panel password"),current),netRow(apply),result);
   file.onchange=()=>{result.textContent="";};
   restore.onsubmit=async ev=>{
@@ -1387,6 +1413,7 @@ function panelAddress(){
     path.setCustomValidity(valid?"":i18n("مسیر باید ۴ تا ۶۴ نویسه و فقط شامل حروف انگلیسی، عدد، خط تیره یا زیرخط باشد.","Use 4\u201364 letters (A\u2013Z), digits, hyphens or underscores."));
     preview.textContent=valid&&port.validity.valid?address(n,p):"—";
     save.disabled=n===current.port&&p===current.path;
+    output.textContent=save.disabled?i18n("نشانی فعلی پنل","Current panel address"):i18n("تغییرات ذخیره نشده","Unsaved changes");
     return {port:n,path:p};
   }
   const random=netButton(i18n("ساخت مسیر تصادفی","Generate random path"),()=>{
@@ -1474,6 +1501,7 @@ function viewSettings() {
     pf.new.value=pf.repeat.value=password;
     pf.repeat.setCustomValidity("");
     pf.new.type="text";
+    pf.new.dispatchEvent(new Event("input",{bubbles:true}));
     reveal.textContent=i18n("پنهان کردن رمز","Hide password");
     pf.new.select();
   });
@@ -1496,12 +1524,24 @@ function viewSettings() {
     }, i18n("رمز عوض شد","Password changed"));
   });
 
-  return controlPage(i18n("تنظیمات دروازه","Settings"),null,[
+  const passwordState=netOutput();
+  pf.append(passwordState);
+  pf.addEventListener("input",()=>passwordState.textContent=pf.new.value||pf.repeat.value?i18n("رمز تازه ذخیره نشده است.","New password not saved."):"");
+  username.oninput=()=>result.textContent=username.value.trim()!==S.user?i18n("تغییرات ذخیره نشده","Unsaved changes"):"";
+  const saved=netOutput();
+  const values=()=>JSON.stringify([...new FormData(f)]);
+  const baseline=values();
+  f.oninput=()=>saved.textContent=values()===baseline?i18n("تنظیمات ذخیره شده","Settings saved"):i18n("تغییرات ذخیره نشده","Unsaved changes");
+  f.onreset=()=>queueMicrotask(f.oninput);
+  f.oninput();
+  f.append(saved);
+  return controlPage(i18n("تنظیمات دروازه","Settings"),netRow(ltr(`HTTPS ${S.certificate?.https?"✓":"—"}`),ltr(`:${S.panel_address.port}`),i18n("مسیر عمومی: ","Default route: ")+routeName(st.other||"direct")),[
     [i18n("پایش و جابه‌جایی","Monitoring and failover"),"test",netCard(i18n("پایش سلامت مسیرها","Route health checks"),f)],
     [i18n("امنیت پنل","Panel security"),"rules",h("div",{class:"stack security-desk"},panelAddress(),
       netCard(i18n("نام کاربری","Username"),netNote(i18n("بعد از تغییر نام کاربری، با همان رمز دوباره وارد شوید.","After changing your username, sign in again with the same password.")),account),netCard(i18n("رمز عبور","Password"),
       netNote(i18n("رمز تازه باید حداقل ۸ نویسه داشته باشد. با ذخیره، نشست‌های قبلی پایان می‌یابند و باید دوباره وارد شوید. رمز پروکسی تغییر نمی‌کند.","Use at least 8 characters. Saving signs out all sessions. The proxy password stays unchanged.")),pf))],
-    [i18n("حفاظت شبکه","Network protection"),"dns",networkPanel("settings")],
+    [i18n("حفاظت شبکه و DNS","Network protection and DNS"),"dns",networkPanel("settings")],
+    [i18n("گواهی SSL","SSL certificate"),"rules",certificatePanel()],
     [i18n("پشتیبان‌گیری","Backup"),"layers",backupPanel()],
     [i18n("به‌روزرسانی","Updates"),"layers",updatePanel()]
   ]);
@@ -1509,9 +1549,80 @@ function viewSettings() {
 
 /* ============================ exit sheet ============================ */
 
+function filePicker(input,title,extension){
+  const folder=s("svg",{viewBox:"0 0 24 24","aria-hidden":"true"},
+    s("path",{d:"M3 18V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v2M3 19l3-8h16l-3 8H3Z"}));
+  const name=h("bdi",{class:"picker-name",dir:"auto",role:"status"});
+  const row=h("label",{class:"picker-row"},
+    input,h("span",{class:"pill dark"},folder,i18n("انتخاب فایل","Choose file")),
+    name,h("bdi",{dir:"ltr",class:"picker-type"},extension));
+  input.setAttribute("aria-label",title);
+  function update(){
+    const selected=input.files[0]?.name;
+    name.textContent=selected||i18n("فایلی انتخاب نشده","No file selected");
+    name.title=selected||"";
+    row.classList.toggle("has-file",!!selected);
+  }
+  input.addEventListener("change",update);
+  update();
+  queueMicrotask(()=>input.form?.addEventListener("reset",()=>queueMicrotask(update)));
+  return h("div",{class:"file-picker"},h("div",{},title),row);
+}
+
 let editing = null;
 const dlg = $("#exit-dialog");
 const xf = $("#exit-form");
+const wgText=h("textarea",{dir:"ltr",rows:6,autocomplete:"off",spellcheck:"false",maxlength:65536,placeholder:"[Interface]\n…\n[Peer]"});
+const wgFile=h("input",{type:"file",accept:".conf"});
+const wgSaved=h("small",{id:"wg-saved",role:"status",hidden:true});
+const wgReplace=h("button",{type:"button",class:"pill",hidden:true,onclick:()=>wgFile.click()},
+  i18n("جایگزینی با فایل جدید","Replace with a new file"));
+let wgOriginal="";
+const manual=$("#manual-exits .kinds");
+$("#manual-exits summary").textContent=i18n("اتصال دستی · WireGuard، SSH و پروکسی","Manual · WireGuard, SSH and proxies");
+manual.append(h("label",{},h("input",{type:"radio",name:"kind",value:"wireguard"}),
+  h("span",{class:"k-art"},art(ART.ssh)),h("b",{},"WireGuard"),h("small",{},".conf")));
+$("#kind-field").after(h("div",{"data-for":"wireguard proton",class:"stack"},
+  wgSaved,wgReplace,
+  filePicker(wgFile,i18n("فایل شخصی WireGuard","Personal WireGuard file"),".conf"),
+  h("label",{class:"field"},i18n("متن تنظیمات WireGuard","WireGuard configuration"),wgText),
+  h("small",{},i18n("یک Peer، بدون فرمان اجرایی. از DNS داخل تونل استفاده می‌شود. پشتیبان شامل کلید خصوصی است.","One peer, no scripts. DNS uses the tunnel. Backups include the private key.")),
+  h("small",{},i18n("برای Proton، سرور را در حساب رسمی خود انتخاب و فایل WireGuard را اینجا وارد کنید. ","For Proton, choose a server in your official account and import its WireGuard file here. "),
+    h("a",{href:"https://account.protonvpn.com/downloads",target:"_blank",rel:"noopener noreferrer"},i18n("انتخاب سرور در سایت Proton","Choose a server on Proton")))));
+wgFile.onchange=async()=>{
+  const file=wgFile.files[0];
+  if(!file)return;
+  const error=$("#exit-error");
+  error.textContent="";
+  if(file.size>65536){error.textContent=i18n("حداکثر ۶۴ کیلوبایت","Maximum 64 KiB");return;}
+  try{
+    const raw=await file.text();
+    if(dlg.open&&wgFile.files[0]===file){
+      wgText.value=raw;
+      if(editing)wgSaved.textContent=i18n("فایل جدید پس از ذخیره جایگزین می‌شود.","Save to replace the current configuration.");
+    }
+  }catch{error.textContent=i18n("خواندن فایل ناموفق بود","Could not read file");}
+};
+function loadWireGuard(x){
+  const edit=x?.kind==="wireguard"||x?.kind==="proton";
+  const session=exitSession;
+  wgOriginal=wgText.value=wgFile.value="";
+  wgFile.closest(".file-picker").hidden=edit;
+  wgSaved.hidden=wgReplace.hidden=!edit;
+  wgText.rows=edit?11:6;
+  wgText.disabled=wgReplace.disabled=$("#exit-save").disabled=edit;
+  if(!edit)return;
+  wgSaved.textContent=i18n("در حال خواندن تنظیمات…","Loading configuration…");
+  api("GET",`exits/${encodeURIComponent(x.id)}/wireguard`).then(data=>{
+    if(!dlg.open||session!==exitSession)return;
+    wgOriginal=wgText.value=data.config;
+    wgSaved.textContent=i18n("تنظیمات ذخیره‌شده · برای حفظ کلیدهای محرمانه، ******** را تغییر ندهید.","Saved configuration · Leave ******** unchanged to keep your secret keys.");
+    wgText.disabled=wgReplace.disabled=$("#exit-save").disabled=false;
+  }).catch(()=>{
+    if(dlg.open&&session===exitSession)wgSaved.textContent=i18n("خواندن تنظیمات ناموفق بود. فرم را دوباره باز کنید.","Could not load settings. Reopen the form to retry.");
+  });
+}
+dlg.addEventListener("close",()=>{wgOriginal=wgText.value=wgFile.value="";});
 for (const el of $$("[data-art]", xf)) el.append(art(ART[el.dataset.art]));
 
 const addons = [
@@ -1573,13 +1684,14 @@ function syncKind() {
 }
 // A new exit's suggested name, from its kind and region.
 function autoName(kind) {
+  if(kind==="wireguard"||kind==="proton")return KIND_WORD[kind];
   if (kind === "hola") return "Hola " + country(xf.hola_region.value);
   if (kind === "opera") return "Opera " + OPERA_WORD[xf.opera_region.value];
   if (kind === "psiphon") return xf.psiphon_region.value ? i18n("سایفون ","Psiphon ") + country(xf.psiphon_region.value) : i18n("سایفون","Psiphon");
   return { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: i18n("IPv4 سرور","Server IPv4"), direct6: i18n("IPv6 سرور","Server IPv6"), ssh: "SSH" }[kind] || "";
 }
 function autoNames() {
-  return ["WARP", "SOCKS5", "HTTP", i18n("IPv4 سرور","Server IPv4"), i18n("IPv6 سرور","Server IPv6"), "SSH", i18n("سایفون","Psiphon"),
+  return ["WireGuard","WARP", "SOCKS5", "HTTP", i18n("IPv4 سرور","Server IPv4"), i18n("IPv6 سرور","Server IPv6"), "SSH", i18n("سایفون","Psiphon"),
     ...Array.from(xf.hola_region.options, o=>"Hola "+country(o.value)),
     ...Object.values(OPERA_WORD).map((r) => "Opera " + r), ...(S ? S.choices.psiphon : []).filter(Boolean).map((c) => i18n("سایفون ","Psiphon ") + country(c))];
 }
@@ -1593,6 +1705,7 @@ function openExit(x) {
   exitSession++;
   editing = x || null;
   xf.reset();
+  loadWireGuard(x);
   $("#exit-error").textContent = "";
   $("#exit-dialog-title").textContent = x ? i18n("ویرایش ","Edit ") + x.name : i18n("افزودن خروجی","Add exit");
   $("#exit-save").textContent = x ? i18n("ذخیره","Save") : i18n("افزودن","Add");
@@ -1625,6 +1738,12 @@ xf.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const kind = editing?.kind || xf.querySelector("[name=kind]:checked").value;
   const body = { kind, name: xf.name.value.trim() };
+  if(kind==="wireguard"||kind==="proton"){
+    if(wgText.disabled||!wgText.value.trim()){
+      $("#exit-error").textContent=i18n("فایل یا متن تنظیمات لازم است.","Choose a file or paste a configuration.");return;
+    }
+    if(wgText.value.trim()&&wgText.value!==wgOriginal)body.key=wgText.value.trim();
+  }
   if(editing?.originalName && body.name===editing.name)body.name=editing.originalName;
   if (kind === "socks5" || kind === "http" || kind === "ssh") {
     body.address = xf.address.value.trim();

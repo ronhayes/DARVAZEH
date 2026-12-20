@@ -1,7 +1,7 @@
 "use strict";
 
-const netButton = (text, onclick, primary=false) =>
-  h("button",{type:"button",class:primary?"pill dark":"pill",onclick},text);
+const netButton = (text, onclick, variant=false) =>
+  h("button",{type:"button",class:variant===true?"pill dark":variant?`pill ${variant}`:"pill",onclick},text);
 const netField = (title,control) => h("label",{class:"field"},h("span",{},title),control);
 const netRow = (...children) => h("div",{class:"net-row"},...children);
 const netCard = (name,...items) => h("section",{class:"card net-card"},h("h2",{class:"card-title"},name),...items);
@@ -66,11 +66,17 @@ function networkPanel(section){
       root.replaceChildren(mergePanel(data.categories));
     } else if(section==="settings"){
       const allow=netText(draft.Exceptions,"10.0.0.8/32");
+      const state=netOutput();
+      state.textContent=i18n("تنظیمات ذخیره شده","Settings saved");
+      const values=()=>[allow.value,draft.DNS||"",draft.IranDNS||""].join("\0");
+      const baseline=values();
+      root.oninput=()=>state.textContent=values()===baseline?i18n("تنظیمات ذخیره شده","Settings saved"):i18n("تغییرات ذخیره نشده","Unsaved changes");
       root.replaceChildren(netCard(i18n("حفاظت شبکه داخلی","Private network protection"),
         netNote(i18n("اتصال پروکسی به آدرس‌های خصوصی، محلی و لینک‌محلی به‌صورت پیش‌فرض بسته است. فقط مقصدهای مورد اعتماد را مستثنا کنید.","Private, local and link-local destinations are blocked by default. Only allow trusted destinations.")),
         netField(i18n("استثناهای IP یا CIDR، هر خط یک مورد","IP or CIDR exceptions, one per line"),allow),
         netNote(i18n("برای اجازه به یک دستگاه، فقط IP آن را وارد کنید. با خالی کردن فهرست و ذخیره، همهٔ استثناها حذف می‌شوند.","Enter one device IP to allow just that device. Save an empty list to remove all exceptions.")),
-        netAction(i18n("ذخیره استثناها","Save exceptions"),out,async()=>{draft.Exceptions=allow.value.trim();await save();},true),out));
+        ),dnsEditor(draft),state,
+        netAction(i18n("ذخیره شبکه و DNS","Save network and DNS"),out,async()=>{draft.Exceptions=allow.value.trim();await save();},true),out);
     } else {
       const listener=draft.Extra.find(l=>l.ID===selectedListener);
       const profile=listener?.Profile||draft.Main;
@@ -194,7 +200,7 @@ function profileEditor(profile,categories,traffic,extra){
     redraw();
   }
   const groupActions=netRow(selection,netButton(i18n("فعال‌سازی","Enable"),()=>applyGroup("on")),
-    netButton(i18n("غیرفعال‌سازی","Disable"),()=>applyGroup("off")),netButton(i18n("حذف گروهی","Delete selected"),()=>applyGroup("delete")));
+    netButton(i18n("غیرفعال‌سازی","Disable"),()=>applyGroup("off")),netButton(i18n("حذف گروهی","Delete selected"),()=>applyGroup("delete"),"danger"));
   const group=h("div",{class:"rule-group"},h("label",{},selectAll,i18n(" انتخاب همهٔ نتایج"," Select all results")),groupActions);
   const warning=h("div",{class:"rule-warning",role:"status"});
   const filter=netSelect([["",i18n("همهٔ خروجی‌ها","All exits")],...targets()],"",()=>summarize());
@@ -268,7 +274,7 @@ function profileEditor(profile,categories,traffic,extra){
         netRow(i>0&&netButton(i18n("↑ بالاتر","\u2191 Up"),()=>move(-1)),i<rules.length-1&&netButton(i18n("↓ پایین‌تر","\u2193 Down"),()=>move(1)),
           netButton(r.Disabled?i18n("روشن","On"):i18n("خاموش","Off"),()=>{r.Disabled=!r.Disabled;redraw(i);}),
           netButton(i18n("تکثیر","Duplicate"),()=>{rules.splice(i+1,0,{...r,Name:(r.Name||i18n("قانون","Rule"))+i18n(" · کپی"," \u00b7 Copy")});redraw(i+1);}),
-          netButton(i18n("حذف","Delete"),()=>{if(confirm(i18n("این قانون حذف شود؟","Delete this rule?"))){selected.delete(r);rules.splice(i,1);redraw();}})));
+          netButton(i18n("حذف","Delete"),()=>{if(confirm(i18n("این قانون حذف شود؟","Delete this rule?"))){selected.delete(r);rules.splice(i,1);redraw();}},"danger")));
       const check=h("input",{type:"checkbox",class:"rule-check","aria-label":i18n("انتخاب قانون ","Select rule ")+fa(i+1),
         onchange:()=>{check.checked?selected.add(r):selected.delete(r);summarize();}});
       rows.append(h("div",{class:"rule-item"},check,line));
@@ -371,13 +377,21 @@ function routeTester(id,profile){
 }
 function dnsEditor(draft){
   const host=netInput("","example.ir"),out=netOutput();
+  const publicDns=netText(draft.DNS,"IP");
+  publicDns.oninput=()=>draft.DNS=publicDns.value.trim();
+  const preset=(label,ips)=>netButton(label,()=>{
+    publicDns.value=ips.join("\n");
+    publicDns.dispatchEvent(new Event("input",{bubbles:true}));
+  });
   function field(label,key){
     const box=netText(draft[key],"IP");
     box.oninput=()=>draft[key]=box.value.trim();
     return netField(label,box);
   }
   return netCard(i18n("DNS تفکیکی","Split DNS"),netNote(i18n("روی همهٔ پروکسی‌ها اعمال می‌شود. هر خط یک IP. خالی گذاشتن DNS ایران تفکیک را خاموش می‌کند.","Applies to all proxies. One IP per line. Leave Iranian DNS blank to disable split DNS.")),
-    field(i18n("DNS ایران برای دامنه‌های ایرانی","Iranian DNS for Iranian domains"),"IranDNS"),field(i18n("DNS عمومی · خالی یعنی سیستم","Public DNS \u00b7 blank for system default"),"DNS"),
+    field(i18n("DNS ایران برای دامنه‌های ایرانی","Iranian DNS for Iranian domains"),"IranDNS"),netField(i18n("DNS عمومی · خالی یعنی سیستم","Public DNS · blank for system default"),publicDns),
+    netRow(preset("Quad9",["9.9.9.9","149.112.112.112"]),preset("Cloudflare Security",["1.1.1.2","1.0.0.2"])),
+    netNote(i18n("این گزینه‌ها DNS عمومی را پس از ذخیره تغییر می‌دهند. دامنه‌های هدایت‌شده به WireGuard از DNS داخل تونل استفاده می‌کنند.","Presets change public DNS only after saving. Domains routed to WireGuard use in-tunnel DNS.")),
     netField(i18n("آزمایش تنظیمات ذخیره‌شده","Test saved settings"),host),
     netAction(i18n("امتحان DNS","Test DNS"),out,async()=>{
       const result=await api("POST","dns/test",{Host:host.value.trim()});
@@ -413,7 +427,7 @@ function proxyPanel(draft,save,out){
           x.ID&&netButton(i18n("حذف","Delete"),async()=>{if(confirm(i18n("پورت و قوانین آن حذف شوند؟","Delete this port and its rules?"))){
             const prev=draft.Extra;draft.Extra=prev.filter(y=>y!==x);
             try{await save();}catch(e){draft.Extra=prev;toast(e.message,true);}
-          }}))));
+          }},"danger"))));
     }
   }
   const form=h("div",{class:"stack",hidden:true});
@@ -431,7 +445,7 @@ function proxyPanel(draft,save,out){
         const prev=draft.Extra;
         draft.Extra=x?prev.map(y=>y===x?item:y):[...prev,item];
         try{await save();}finally{draft.Extra=prev;}
-      },true),netButton(i18n("انصراف","Cancel"),()=>form.hidden=true)),out);
+      },true),netButton(i18n("انصراف","Cancel"),()=>form.hidden=true,"ghost")),out);
     form.scrollIntoView({block:"nearest"});
   }
   renderRows();

@@ -12,6 +12,10 @@ pub type BoxStream = Box<dyn Stream>;
 
 #[async_trait]
 pub trait Dialer: Send + Sync {
+    fn uses_tunnel_dns(&self) -> bool { false }
+    async fn tunnel_dns(&self, _host:&str) -> io::Result<std::net::IpAddr> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     async fn dial(&self, network: &str, addr: &str) -> io::Result<BoxStream>;
     fn close(&self);
 
@@ -31,6 +35,7 @@ pub struct ConnectedUdp {
     sock: tokio::net::UdpSocket,
 }
 
+
 impl ConnectedUdp {
     pub fn new(sock: tokio::net::UdpSocket) -> Self {
         ConnectedUdp { sock }
@@ -43,17 +48,7 @@ impl AsyncRead for ConnectedUdp {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<io::Result<()>> {
-        let mut tmp = [0u8; 65535];
-        let mut rb = tokio::io::ReadBuf::new(&mut tmp);
-        match self.sock.poll_recv(cx, &mut rb) {
-            std::task::Poll::Ready(Ok(())) => {
-                let n = rb.filled().len().min(buf.remaining());
-                buf.put_slice(&rb.filled()[..n]);
-                std::task::Poll::Ready(Ok(()))
-            }
-            std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
-            std::task::Poll::Pending => std::task::Poll::Pending,
-        }
+        self.sock.poll_recv(cx, buf)
     }
 }
 

@@ -117,12 +117,41 @@ systemctl restart darvazeh
 systemctl is-active --quiet darvazeh || die "service did not start; check journalctl -u darvazeh"
 ok "service running"
 
+# Older releases always print loopback. Rewrite only the HTTPS panel URL,
+# preserving the configured proxy listener and all credential lines.
+panel_ipv4() {
+  local candidate ssh_ip
+  read -r _ _ ssh_ip _ <<< "${SSH_CONNECTION:-}"
+  for candidate in "${DARVAZEH_PANEL_IP:-}" "$ssh_ip" \
+    "$(ip -4 route get 192.0.2.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}' || true)"; do
+    [[ $candidate =~ ^([1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || continue
+    (( BASH_REMATCH[1] < 224 && BASH_REMATCH[1] != 127 && BASH_REMATCH[2] < 256 &&
+       BASH_REMATCH[3] < 256 && BASH_REMATCH[4] < 256 )) || continue
+    [[ $candidate != 169.254.* ]] || continue
+    printf '%s' "$candidate"
+    return
+  done
+  printf '127.0.0.1'
+}
+
+if [ "$FIRST" = 0 ]; then
+  /usr/local/bin/darvazeh info > "$TMP/login.txt"
+fi
+{
+  IFS= read -r url
+  if [[ $url == https://127.0.0.1:* ]]; then
+    url="https://$(panel_ipv4):${url#https://127.0.0.1:}"
+  fi
+  printf '%s\n' "$url"
+  cat
+} < "$TMP/login.txt"
+if [[ $url == https://127.0.0.1:* ]]; then
+  printf 'Server IPv4 unavailable. Replace 127.0.0.1 with the server address for remote access.\n'
+fi
 if [ "$FIRST" = 1 ]; then
-  cat "$TMP/login.txt"
-  printf 'For remote access replace 127.0.0.1 in the panel URL with the server IP. The HTTPS certificate is self-signed.\n'
+  printf 'The HTTPS certificate is self-signed. Behind NAT, use your public IP and forwarded panel port.\n'
   printf '%sThe password is shown only now. Forgot it? Run: darvazeh password%s\n\n' "$c_dim" "$c_0"
 else
-  /usr/local/bin/darvazeh info
   printf '%sSettings and password kept.%s\n\n' "$c_dim" "$c_0"
 fi
 exit 0

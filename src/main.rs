@@ -1,5 +1,6 @@
 mod addons;
 mod check;
+mod certificates;
 mod config;
 mod engine;
 mod exit;
@@ -95,8 +96,9 @@ async fn main() -> Result<()> {
     }
     if matches!(cmd, "info" | "password" | "init") {
         println!(
-            "{}://127.0.0.1:{}/{}/\nuser: {}\nproxy: {}:{}",
+            "{}://{}:{}/{}/\nuser: {}\nproxy: {}:{}",
             if plain { "http" } else { "https" },
+            shell::panel_host(plain),
             c.panel.port,
             c.panel.path,
             c.panel.user,
@@ -133,7 +135,8 @@ async fn main() -> Result<()> {
     let mut group = proxy::Group::default();
     group.restart(&c, eng.clone()).await?;
     let (ports, mut changes) = tokio::sync::mpsc::channel(1);
-    let router = web::App::router(store.clone(), eng.clone(), group, ports);
+    let certificates = certificates::Manager::new(Path::new(dir),tls);
+    let router = web::App::router(store.clone(), eng.clone(), group, ports,certificates.clone());
     #[cfg(unix)]
     local(socket, router.clone())?;
     #[cfg(not(unix))]
@@ -183,10 +186,11 @@ async fn main() -> Result<()> {
             }
             r = listener.accept() => r?,
         };
+        let _ = s.set_nodelay(true);
+        let tls = certificates.current();
         let app = router
             .clone()
             .layer(axum::Extension(web::Peer(peer.ip(), tls.is_some(), false)));
-        let tls = tls.clone();
         tokio::spawn(async move {
             if let Some(t) = tls {
                 if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), t.accept(s)).await
@@ -235,16 +239,18 @@ fn certificate(dir: &Path) -> Result<tokio_rustls::TlsAcceptor> {
             .write_all(cert.key_pair.serialize_pem().as_bytes())?;
         opts.open(&cp)?.write_all(cert.cert.pem().as_bytes())?;
     }
+    load_pair(&cp,&kp)
+}
+fn load_pair(cp:&Path,kp:&Path) -> Result<tokio_rustls::TlsAcceptor> {
     let certs = rustls_pemfile::certs(&mut std::fs::read(cp)?.as_slice())
         .collect::<std::io::Result<_>>()?;
     let key = rustls_pemfile::private_key(&mut std::fs::read(kp)?.as_slice())?
         .ok_or(anyhow!("invalid panel.key"))?;
-    Ok(Arc::new(
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)?,
-    )
-    .into())
+    let mut config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    config.send_tls13_tickets = 1;
+    Ok(Arc::new(config).into())
 }
 #[cfg(unix)]
 fn local(socket: &str, app: axum::Router) -> Result<()> {

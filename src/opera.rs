@@ -122,18 +122,11 @@ struct DiscoverData {
     ips: Vec<IpEntry>,
 }
 #[derive(Default, Deserialize, Clone)]
-struct GeoEntry {
-    #[serde(default)]
-    country_code: String,
-}
-#[derive(Default, Deserialize, Clone)]
 struct IpEntry {
     #[serde(default)]
     ip: String,
     #[serde(default)]
     ports: Vec<u16>,
-    #[serde(default)]
-    geo: GeoEntry,
 }
 impl IpEntry {
     fn net_addr(&self) -> String {

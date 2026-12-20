@@ -25,9 +25,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
-#[derive(rust_embed::RustEmbed)]
-#[folder = "assets/static/"]
-struct Assets;
+include!(concat!(env!("OUT_DIR"), "/panel.rs"));
 pub struct AddressChange {
     pub previous: config::Panel,
     pub port: u16,
@@ -35,6 +33,7 @@ pub struct AddressChange {
     pub reply: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 pub struct App {
+    certificates: Arc<crate::certificates::Manager>,
     ports: tokio::sync::mpsc::Sender<AddressChange>,
     store: Arc<Store>,
     eng: Arc<Engine>,
@@ -46,8 +45,9 @@ pub struct App {
 pub struct Peer(pub IpAddr, pub bool, pub bool);
 impl App {
     pub fn router(store: Arc<Store>, eng: Arc<Engine>, group: Group,
-                  ports: tokio::sync::mpsc::Sender<AddressChange>) -> Router {
+                  ports: tokio::sync::mpsc::Sender<AddressChange>, certificates: Arc<crate::certificates::Manager>) -> Router {
         Router::new().fallback(handle).with_state(Arc::new(Self {
+            certificates,
             ports,
             store,
             eng,
@@ -106,7 +106,7 @@ impl App {
             .collect();
         let exists = |s: &str| std::path::Path::new(s).exists();
         json!({"version":crate::VERSION,"update":update_status(),"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
-        "resources":self.eng.monitor.resources(),
+        "resources":self.eng.monitor.resources(),"certificate":self.certificates.status(),
         "panel_address":{"port":c.panel.port,"path":c.panel.path},
         "live":self.eng.snapshot(),"conns":self.count.load(Ordering::Relaxed),
         "host":{"hostname":std::env::var("COMPUTERNAME").or_else(|_|std::fs::read_to_string("/etc/hostname")).unwrap_or_default().trim(),"xui":exists("/usr/local/x-ui")||exists("/etc/x-ui/x-ui.db"),"neotunnel":exists("/etc/neotunnel")||exists("/usr/local/bin/neotunnel")},
@@ -230,9 +230,20 @@ async fn handle(
         } else {
             path
         };
-        let Some(data) = Assets::get(file) else {
+        let Some((data, compressed)) = asset(file) else {
             return error(404, "");
         };
+        let gzip = compressed && h.get_all("accept-encoding").iter()
+            .filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(','))
+            .any(|v| v.trim().eq_ignore_ascii_case("gzip"));
+        let bytes = if compressed && !gzip {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            if flate2::read::GzDecoder::new(data).read_to_end(&mut buf).is_err() {
+                return error(500, "asset decode failed");
+            }
+            Bytes::from(buf)
+        } else { Bytes::from_static(data) };
         return (
             [
                 (
@@ -241,9 +252,12 @@ async fn handle(
                 ),
                 ("x-frame-options", "DENY"),
                 ("x-content-type-options", "nosniff"),
+                ("cache-control", if file == "index.html" || file.ends_with(".js") { "no-cache" } else { "private" }),
                 ("referrer-policy", "no-referrer"),
+                ("vary", "Accept-Encoding"),
+                ("content-encoding", if gzip { "gzip" } else { "identity" }),
             ],
-            data.data.into_owned(),
+            bytes,
         )
             .into_response();
     };
@@ -335,9 +349,24 @@ async fn handle(
     }
     if method == Method::GET {
         if let Some(name) = api.strip_prefix("routing/files/") {
-            let Some(b) = policy::file(name) else {
+            let Some(mut reader) = policy::file(name) else {
                 return error(404, "");
             };
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            tokio::task::spawn_blocking(move || {
+                use std::io::Read;
+                let mut buf = [0; 65536];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => if tx.blocking_send(Ok(Bytes::copy_from_slice(&buf[..n]))).is_err() { break; },
+                        Err(e) => { let _ = tx.blocking_send(Err(e)); break; }
+                    }
+                }
+            });
+            let stream = futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item, rx))
+            });
             return (
                 [
                     ("content-type", "application/octet-stream".to_string()),
@@ -346,7 +375,7 @@ async fn handle(
                         format!("attachment; filename=darvazeh-{name}"),
                     ),
                 ],
-                b,
+                axum::body::Body::from_stream(stream),
             )
                 .into_response();
         }
@@ -438,6 +467,16 @@ impl App {
         let ok = json!({"ok":true});
         match (m, parts.as_slice()) {
             ("GET", ["state"]) => return Ok(self.state(&self.store.get())),
+            ("GET", ["exits", id, "wireguard"]) => {
+                let cfg = self.store.get();
+                let x = cfg.exit(id).filter(|x| matches!(x.kind.as_str(), config::WG | config::PROTON))
+                    .ok_or("WireGuard exit not found")?;
+                return Ok(json!({"config": crate::warp::editable_conf(&x.key)}));
+            }
+            ("POST", ["certificate"]) => {
+                self.certificates.issue(text(&v,"domain"),v["staging"].as_bool().unwrap_or(false)).await?;
+                return Ok(self.certificates.status());
+            }
             ("GET", ["observe"]) => return Ok(e.monitor.snapshot()),
             ("POST", ["disconnect"]) => {
                 e.monitor.disconnect(text(&v,"id"))?;
@@ -560,7 +599,8 @@ impl App {
                 }
                 for name in ["geosite.dat", "geoip.dat"] {
                     let tmp = dir.join(config::random_string(20));
-                    std::fs::write(&tmp, policy::file(name).unwrap())
+                    std::fs::File::create_new(&tmp)
+                        .and_then(|mut f| std::io::copy(&mut policy::file(name).unwrap(), &mut f))
                         .and_then(|_| std::fs::rename(&tmp, dir.join(format!("darvazeh-{name}"))))
                         .map_err(|e| e.to_string())?
                 }
@@ -739,6 +779,13 @@ fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Resu
                 );
                 x.user = u.username().into();
                 x.pass = u.password().unwrap_or("").into()
+            }
+            if matches!(x.kind.as_str(), config::WG | config::PROTON) {
+                if !text(v, "key").trim().is_empty() {
+                    x.key = crate::warp::merge_conf(text(v, "key").trim(), &x.key)?;
+                } else {
+                    crate::warp::parse_conf(&x.key)?;
+                }
             }
             if x.kind == "ssh" {
                 if !x.address.contains(':') && !x.address.is_empty() {

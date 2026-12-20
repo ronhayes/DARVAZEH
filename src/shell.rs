@@ -1,10 +1,37 @@
 use anyhow::{ensure, Result};
 use serde_json::Value;
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
     process::Command,
 };
+
+// Only the HTTPS listener accepts remote IPv4 connections. A UDP connect
+// asks the kernel for its source address without sending a packet.
+pub fn panel_host(plain: bool) -> Ipv4Addr {
+    if plain {
+        return Ipv4Addr::LOCALHOST;
+    }
+    let usable = |ip: &Ipv4Addr| {
+        !ip.is_loopback() && !ip.is_link_local() && (1..224).contains(&ip.octets()[0])
+    };
+    std::env::var("DARVAZEH_PANEL_IP").ok()
+        .and_then(|s| s.parse().ok()).filter(usable)
+        .or_else(|| {
+            let ssh = std::env::var("SSH_CONNECTION").ok()?;
+            ssh.split_whitespace().nth(2)?.parse().ok().filter(usable)
+        })
+        .or_else(|| {
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+            socket.connect(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 443)).ok()?;
+            match socket.local_addr().ok()? {
+                std::net::SocketAddr::V4(addr) if usable(addr.ip()) => Some(*addr.ip()),
+                _ => None,
+            }
+        })
+        .unwrap_or(Ipv4Addr::LOCALHOST)
+}
 
 #[cfg(unix)]
 pub async fn status(socket: &str) -> Result<String> {
@@ -119,11 +146,7 @@ impl Console {
             "1" => {
                 let c = crate::config::Store::open(&Path::new(dir).join("config.json"))
                     .map_err(anyhow::Error::msg)?.get();
-                let host = std::env::var("SSH_CONNECTION").ok()
-                    .and_then(|s| s.split_whitespace().nth(2)?.parse::<std::net::IpAddr>().ok())
-                    .filter(|_| !plain)
-                    .map(|ip| if ip.is_ipv6() {format!("[{ip}]")} else {ip.to_string()})
-                    .unwrap_or_else(|| "127.0.0.1".into());
+                let host = panel_host(plain);
                 let scheme = if plain { "http" } else { "https" };
                 println!("  {scheme}://{host}:{}/{}/", c.panel.port, clean(&c.panel.path));
                 println!("  User   {}", clean(&c.panel.user));

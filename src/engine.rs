@@ -17,6 +17,8 @@ use tokio::sync::Notify;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExitState {
     #[serde(default)]
+    pub last_success: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
     reliability: HashMap<String, f64>,
     #[serde(default)]
     pub speed: Option<Speed>,
@@ -38,6 +40,12 @@ pub struct ExitState {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ServiceState {
+    #[serde(default)]
+    pub last_response: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub last_response_exit: String,
+    #[serde(default)]
+    pub last_failure: String,
     pub id: String,
     pub exit: String,
     pub state: String,
@@ -124,6 +132,7 @@ struct MeterCounter {
     connections: AtomicI64,
     bytes: AtomicI64,
 }
+
 
 
 
@@ -329,7 +338,7 @@ impl Engine {
                     continue;
                 }
                 if let Some(d) = st.dialers.remove(&x.id) {
-                    if x.kind == config::PSIPHON {
+                    if matches!(x.kind.as_str(),config::PSIPHON|config::WG|config::PROTON) {
                         d.close()
                     } else {
                         to_close.push(d)
@@ -578,21 +587,34 @@ impl Engine {
     }
 
     async fn check_exit(&self, cfg: &Config, x: &Exit) {
-        let dial = { self.inner.lock().unwrap().dialers.get(&x.id).cloned() };
-        let Some(dial) = dial else {
-            return;
-        };
-        {
+        let mut dial = {
             let mut st = self.inner.lock().unwrap();
-            if let Some(es) = st.exits.get_mut(&x.id) {
-                if es.checking {
-                    return;
+            let Some(dial) = st.dialers.get(&x.id).cloned() else { return };
+            let Some(es) = st.exits.get_mut(&x.id) else { return };
+            if es.checking { return; }
+            es.checking = true;
+            dial
+        };
+        let started = chrono::Utc::now();
+        let mut probe = check::trace_exit(dial.as_ref(), Duration::from_secs(12)).await;
+        // A connected UDP socket keeps the old address even when the peer's
+        // hostname changes. Probe one fresh session before publishing a swap.
+        if probe.is_err() && matches!(x.kind.as_str(), config::WG | config::PROTON)
+            && self.dialer(&x.id).is_some_and(|current| Arc::ptr_eq(&current, &dial))
+        {
+            if let Ok(candidate) = warp::start_conf(&x.key).await {
+                if let Ok(trace) = check::trace_exit(candidate.as_ref(), Duration::from_secs(12)).await {
+                    let mut st = self.inner.lock().unwrap();
+                    if !st.dialers.get(&x.id).is_some_and(|current| Arc::ptr_eq(current, &dial)) {
+                        return;
+                    }
+                    st.dialers.insert(x.id.clone(), candidate.clone());
+                    dial = candidate;
+                    probe = Ok(trace);
                 }
-                es.checking = true;
             }
         }
-        let (trace, up, err) = match check::trace_exit(dial.as_ref(), Duration::from_secs(12)).await
-        {
+        let (trace, up, err) = match probe {
             Ok(t) => (t, true, String::new()),
             Err(e) => (Trace::default(), false, friendly(&x.kind, &e)),
         };
@@ -620,6 +642,12 @@ impl Engine {
         }
         if let Some(es) = st.exits.get_mut(&x.id) {
             if up {
+                es.last_success = Some(chrono::Utc::now());
+                for (id,previous) in &es.results {
+                    if previous.at>started && previous.state==check::ERROR {
+                        results.insert(id.clone(),previous.clone());
+                    }
+                }
                 self.monitor.record_ip(&x.id, &trace);
                 es.trace = trace;
             }
@@ -692,6 +720,7 @@ impl Engine {
                 .unwrap_or_default();
             let works = |id: &str| -> bool {
                 cfg.exit(id).is_some_and(|x| x.enabled)
+                    && dialers.contains_key(id)
                     && exits
                         .get(id)
                         .map(|e| {
@@ -780,9 +809,7 @@ impl Engine {
                         });
                     }
                 }
-                if !cfg.exit(&cur.exit).is_some_and(|x| x.enabled) {
-                    cur.exit.clear()
-                }
+                cur.exit.clear();
                 cur.state = "down".into();
                 cur.reason = "هیچ خروجی‌ای قبول نشد".into();
                 continue;
@@ -1051,8 +1078,27 @@ fn friendly(kind: &str, err: &str) -> String {
 
 pub struct Meter {
     inner: BoxStream,
-    counter: Arc<MeterCounter>,
+    counter: Option<Arc<MeterCounter>>,
     ticket: crate::observe::Ticket,
+    watch: Option<FirstResponse>,
+}
+
+// Only watch the first response to actual client data. Never replay bytes
+// after relay begins: the peer may already have processed the request.
+struct FirstResponse {
+    engine: std::sync::Weak<Engine>,
+    service: String,
+    exit: String,
+    dialer: Arc<dyn Dialer>,
+    deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl FirstResponse {
+    fn failed(self) {
+        if let Some(engine) = self.engine.upgrade() {
+            engine.failed_route(&self.service, &self.exit, &self.dialer, "پاسخ اولیه دریافت نشد");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1076,7 +1122,12 @@ struct Protected(Arc<dyn Dialer>);
 impl Dialer for Protected {
     fn close(&self) {}
     async fn dial(&self, network: &str, addr: &str) -> io::Result<BoxStream> {
-        let ips: Vec<_> = tokio::net::lookup_host(addr).await?.collect();
+        let ips: Vec<_> = if let Ok(ip)=addr.parse::<SocketAddr>() {
+            vec![ip]
+        } else if self.0.uses_tunnel_dns() {
+            let (host,port)=config::split_host_port(addr).map_err(io::Error::other)?;
+            vec![SocketAddr::new(self.0.tunnel_dns(&host).await?,port.parse().map_err(io::Error::other)?)]
+        } else {tokio::net::lookup_host(addr).await?.collect()};
         if ips
             .iter()
             .any(|a| !policy::allowed(policy::canonical(a.ip()), ""))
@@ -1105,11 +1156,40 @@ impl AsyncRead for Meter {
     ) -> std::task::Poll<io::Result<()>> {
         self.ticket.check(cx)?;
         let before = buf.filled().len();
+        let capacity = buf.remaining();
         let p = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Some(mut watch) = self.watch.take() {
+            match &p {
+                std::task::Poll::Pending => {
+                    if let Some(timer) = &mut watch.deadline {
+                        if std::future::Future::poll(timer.as_mut(), cx).is_ready() {
+                            watch.failed();
+                            return std::task::Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+                        }
+                    }
+                    self.watch = Some(watch);
+                }
+                // A server greeting is not a response to client traffic.
+                _ if capacity == 0 || watch.deadline.is_none() => self.watch = Some(watch),
+                _ if before == buf.filled().len() && watch.deadline.is_some() => watch.failed(),
+                _ if before < buf.filled().len() && watch.deadline.is_some() => {
+                    if let Some(engine)=watch.engine.upgrade() {
+                        let mut st=engine.inner.lock().unwrap();
+                        if let Some(s)=st.services.get_mut(&watch.service) {
+                            s.last_response=Some(chrono::Utc::now());
+                            s.last_response_exit=watch.exit;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         if let std::task::Poll::Ready(Ok(())) = &p {
             let n = buf.filled().len().saturating_sub(before);
             self.ticket.record(false,n);
-            self.counter.bytes.fetch_add(n as i64, Ordering::Relaxed);
+            if let Some(counter) = &self.counter {
+                counter.bytes.fetch_add(n as i64, Ordering::Relaxed);
+            }
         }
         p
     }
@@ -1122,9 +1202,24 @@ impl AsyncWrite for Meter {
     ) -> std::task::Poll<io::Result<usize>> {
         self.ticket.check(cx)?;
         let p = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Some(watch) = &mut self.watch {
+            if matches!(&p, std::task::Poll::Ready(Ok(n)) if *n > 0) {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+                if let Some(timer) = &mut watch.deadline {
+                    timer.as_mut().reset(deadline);
+                } else {
+                    watch.deadline = Some(Box::pin(tokio::time::sleep_until(deadline)));
+                    cx.waker().wake_by_ref();
+                }
+            } else if matches!(p, std::task::Poll::Ready(Err(_))) {
+                self.watch.take().unwrap().failed();
+            }
+        }
         if let std::task::Poll::Ready(Ok(n)) = &p {
             self.ticket.record(true,*n);
-            self.counter.bytes.fetch_add(*n as i64, Ordering::Relaxed);
+            if let Some(counter) = &self.counter {
+                counter.bytes.fetch_add(*n as i64, Ordering::Relaxed);
+            }
         }
         p
     }
@@ -1239,7 +1334,7 @@ impl Engine {
         &self,
         q: &policy::Query,
     ) -> Result<(policy::Decision, Option<policy::Rule>), String> {
-        self.decide_with_config(q, self.store.get()).await
+        self.decide_with_config(q, self.store.get(),false).await
     }
 
     pub async fn preview(
@@ -1257,13 +1352,14 @@ impl Engine {
             listener.profile = profile;
         }
         cfg.validate()?;
-        Ok(self.decide_with_config(q, cfg).await?.0)
+        Ok(self.decide_with_config(q, cfg,false).await?.0)
     }
 
     async fn decide_with_config(
         &self,
         q: &policy::Query,
         mut cfg: Config,
+        connecting: bool,
     ) -> Result<(policy::Decision, Option<policy::Rule>), String> {
         if cfg.network.main.default.is_empty() {
             cfg.network.main.default = cfg.other.clone()
@@ -1290,26 +1386,70 @@ impl Engine {
                 return Some(policy::ServiceRoute::Pinned(s.pin.clone()));
             }
             let st = self.inner.lock().unwrap();
+            let available = |id: &str| {
+                cfg.exit(id).is_some_and(|x| x.enabled) && st.dialers.contains_key(id)
+                    && st.exits.get(id).is_none_or(|e| {
+                        (e.up || e.checked_at.is_none())
+                            && e.results.get(&s.id).is_none_or(|r| r.state == check::OK)
+                    })
+            };
             Some(policy::ServiceRoute::Automatic(
+                s.id.clone(),
                 st.services
                     .get(&s.id)
                     .map(|v| v.exit.clone())
-                    .filter(|id| st.dialers.contains_key(id))
+                    .filter(|id| available(id))
                     .or_else(|| {
                         cfg.exits
                             .iter()
-                            .find(|x| st.dialers.contains_key(&x.id))
+                            .find(|x| available(&x.id))
                             .map(|x| x.id.clone())
                     })
                     .unwrap_or_else(|| "block".into()),
             ))
         };
-        let d = cfg
+        let mut query = q.clone();
+        let mut tunnel = None;
+        if q.host.parse::<std::net::IpAddr>().is_err() {
+            let host = q.host.trim_end_matches('.');
+            if host.len()>253 || host.split('.').any(|v|v.is_empty() || v.len()>63 || v.contains(['/', '\\','%',' ', '\r','\n','\t'])) {
+                return Err("Invalid DNS name".into());
+            }
+            let mut probe = q.clone();
+            if !q.hint.is_empty() { probe.host = q.hint.clone(); }
+            let profile=cfg.network.profile_for(&q.listener)?;
+            let mut attempted=std::collections::HashSet::new();
+            loop {
+                let initial=profile.decide(probe.clone(),Some(&service));
+                if initial.target=="block" && initial.failover_service.is_some() {
+                    return Ok((initial,None));
+                }
+                if !cfg.exit(&initial.target).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)) { break; }
+                if !attempted.insert(initial.target.clone()) {return Err("WireGuard DNS unavailable".into());}
+                let dialer = self.dialer(&initial.target).ok_or("WireGuard unavailable")?;
+                let Ok(Ok(ip)) = tokio::time::timeout(Duration::from_secs(6),dialer.tunnel_dns(host)).await else {
+                    if let Some(id)=initial.failover_service.filter(|_|connecting) {
+                        self.failed_route(&id,&initial.target,&dialer,"WireGuard DNS unavailable");
+                        continue;
+                    }
+                    return Err("WireGuard DNS unavailable".into());
+                };
+                query.host = ip.to_string();
+                if query.hint.is_empty() { query.hint = host.into(); }
+                tunnel = Some(initial.target);
+                break;
+            }
+        }
+        let mut d = cfg
             .network
-            .resolve(q.clone(), Some(&service), &|id| {
+            .resolve(query, Some(&service), &|id| {
                 cfg.exit(id).map(|x| x.kind.clone()).unwrap_or_default()
             })
             .await?;
+        if let Some(id) = tunnel {
+            if d.target != id && d.target != "block" { return Err("WireGuard route changed".into()); }
+            d.dns = "WireGuard".into();
+        }
         let rule = if d.index > 0 {
             cfg.network
                 .profile_for(&q.listener)?
@@ -1322,12 +1462,29 @@ impl Engine {
         Ok((d, rule))
     }
 
-    pub async fn connect(&self, q: &policy::Query) -> io::Result<BoxStream> {
-        let (mut decision, rule) = self.decide(q).await.map_err(io::Error::other)?;
+    fn failed_route(&self, service: &str, exit: &str, dialer: &Arc<dyn Dialer>, detail: &str) {
+        {
+            let mut st = self.inner.lock().unwrap();
+            if !st.dialers.get(exit).is_some_and(|d| Arc::ptr_eq(d, dialer)) {
+                return;
+            }
+            let state = st.exits.entry(exit.into()).or_default();
+            let r = state.results.entry(service.into()).or_default();
+            if r.state == check::ERROR { return; }
+            r.state = check::ERROR.into();
+            r.detail = detail.into();
+            r.at = chrono::Utc::now();
+            if let Some(s)=st.services.get_mut(service){s.last_failure=detail.into();}
+        }
+        self.choose(&self.store.get(), false);
+    }
+
+    pub async fn connect(self: &Arc<Self>, q: &policy::Query) -> io::Result<BoxStream> {
+        let (mut decision, rule) = self.decide_with_config(q,self.store.get(),true).await.map_err(io::Error::other)?;
         // Retry only before relaying any client data. Re-resolve for the next
         // exit's address family and enforce the same service on each attempt.
         let mut attempted = std::collections::HashSet::new();
-        while let Some(id) = decision.priority_service.clone() {
+        while let Some(id) = decision.failover_service.clone().filter(|_| q.network == "tcp" || decision.stage != "automatic") {
             if decision.target == "block" || !attempted.insert(decision.target.clone()) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -1350,29 +1507,18 @@ impl Engine {
             )
             .await;
             if let Ok(Ok(stream)) = result {
-                return Ok(self.meter(q,&decision.target,stream,None));
+                let watch = (q.network == "tcp").then(|| FirstResponse {
+                    engine: Arc::downgrade(self),
+                    exit: decision.target.clone(),
+                    service: id,
+                    dialer,
+                    deadline: None,
+                });
+                return Ok(self.meter(q,&decision.target,stream,None,watch));
             }
-            {
-                let mut st = self.inner.lock().unwrap();
-                if st
-                    .dialers
-                    .get(&decision.target)
-                    .is_some_and(|d| Arc::ptr_eq(d, &dialer))
-                {
-                    if let Some(r) = st
-                        .exits
-                        .get_mut(&decision.target)
-                        .and_then(|e| e.results.get_mut(&id))
-                    {
-                        r.state = check::ERROR.into();
-                        r.detail = "اتصال برقرار نشد".into();
-                        r.at = chrono::Utc::now();
-                    }
-                }
-            }
-            self.choose(&self.store.get(), false);
-            decision = self.decide(q).await.map_err(io::Error::other)?.0;
-            if decision.priority_service.as_ref() != Some(&id) {
+            self.failed_route(&id, &decision.target, &dialer, "اتصال برقرار نشد");
+            decision = self.decide_with_config(q,self.store.get(),true).await.map_err(io::Error::other)?.0;
+            if decision.failover_service.as_ref() != Some(&id) {
                 return Err(io::Error::other("مسیر سرویس تغییر کرد"));
             }
         }
@@ -1408,19 +1554,20 @@ impl Engine {
                     .await?
             }
         };
-        Ok(self.meter(q,&decision.target,conn,rule))
+        Ok(self.meter(q,&decision.target,conn,rule,None))
     }
 
-    fn meter(&self,q:&policy::Query,target:&str,conn:BoxStream,rule:Option<policy::Rule>) -> BoxStream {
-        let counter = if let Some(rule) = rule {
+    fn meter(&self,q:&policy::Query,target:&str,conn:BoxStream,rule:Option<policy::Rule>,watch:Option<FirstResponse>) -> BoxStream {
+        let counter = rule.map(|rule| {
             let mut st = self.inner.lock().unwrap();
-            st.counters
+            let counter = st.counters
                 .entry((q.listener.clone(), rule))
-                .or_default()
-                .clone()
-        } else { Arc::default() };
-        counter.connections.fetch_add(1, Ordering::Relaxed);
+                .or_default();
+            counter.connections.fetch_add(1, Ordering::Relaxed);
+            counter.clone()
+        });
         Box::new(Meter {
+            watch,
             ticket: self.monitor.open(q,target),
             inner: conn,
             counter,

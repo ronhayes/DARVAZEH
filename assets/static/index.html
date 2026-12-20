@@ -12,10 +12,10 @@
 <link rel="stylesheet" href="diwan.css?v=2">
 <link rel="stylesheet" href="network.css">
 <link rel="stylesheet" href="routing.css?v=3">
-<link rel="stylesheet" href="controls.css?v=5">
+<link rel="stylesheet" href="controls.css?v=7">
 <link rel="stylesheet" href="observe.css?v=3">
 <link rel="stylesheet" href="language.css?v=1">
-<script src="language.js?v=1"></script>
+<script src="language.js?v=2"></script>
 </head>
 <body>
 
@@ -57,6 +57,10 @@
   </header>
 
   <div class="workspace">
+  <aside id="issues" hidden>
+    <div class="net-row"><strong role="status"></strong><button class="pill" type="button" aria-expanded="false" aria-controls="issue-list"></button></div>
+    <div id="issue-list" class="stack" hidden></div>
+  </aside>
   <aside id="release-banner" hidden aria-label="اطلاعیهٔ به‌روزرسانی">
     <strong role="status"></strong>
     <button type="button" class="pill">مشاهده به‌روزرسانی</button>
@@ -127,10 +131,11 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="world.js"></script>
 <script src="countries.js"></script>
-<script src="network.js?v=7"></script>
+<script src="network.js?v=9"></script>
 <script src="release.js?v=9"></script>
-<script src="observe.js?v=3"></script>
-<script src="routing.js?v=3"></script>
-<script src="app.js?v=15"></script>
+<script src="observe.js?v=4"></script>
+<script src="routing.js?v=4"></script>
+<script src="issues.js?v=1"></script>
+<script src="app.js?v=18"></script>
 </body>
 </html>

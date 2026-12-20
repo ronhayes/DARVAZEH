@@ -56,6 +56,7 @@ impl Ticket {
     }
 
     pub fn record(&self, upload: bool, n: usize) {
+        if n == 0 { return; }
         for counter in [&self.flow.bytes, &*self.totals] {
             let dir = if upload { &counter.up } else { &counter.down };
             dir.fetch_add(n as u64, Ordering::Relaxed);
@@ -82,10 +83,12 @@ struct IpChange {
 
 #[derive(Default)]
 struct Samples {
+    transferred: [u64;2],
     history: History,
     last_cpu: Option<(u64, u64)>,
     cpu: Option<f64>,
     disk: Option<[u64; 2]>,
+    memory: Option<[u64; 2]>,
     dirty: bool,
     failed: bool,
 }
@@ -95,6 +98,7 @@ pub struct Monitor {
     totals: Mutex<HashMap<String, Arc<Bytes>>>,
     flows: Mutex<BTreeMap<String, Arc<Flow>>>,
     samples: Mutex<Samples>,
+    writer: Mutex<()>,
 }
 
 impl Monitor {
@@ -106,6 +110,7 @@ impl Monitor {
             totals: Mutex::default(),
             flows: Mutex::default(),
             samples: Mutex::new(Samples { history, ..Default::default() }),
+            writer: Mutex::default(),
         })
     }
 
@@ -153,6 +158,8 @@ impl Monitor {
             let up = counter.up.swap(0, Ordering::Relaxed);
             let down = counter.down.swap(0, Ordering::Relaxed);
             if up != 0 || down != 0 {
+                s.transferred[0]+=up;
+                s.transferred[1]+=down;
                 for (map, key) in [(&mut s.history.hours,hour),(&mut s.history.months,month)] {
                     let pair = map.entry(key).or_default().entry(exit.clone()).or_default();
                     pair[0] += up;
@@ -167,9 +174,17 @@ impl Monitor {
     }
 
     pub fn flush(&self) {
+        // Serialize periodic and shutdown writes without blocking snapshots on I/O.
+        let _writer = self.writer.lock().unwrap();
         let mut s = self.samples.lock().unwrap();
         self.collect(&mut s);
         if !s.dirty { return; }
+        let data = match serde_json::to_vec(&s.history) {
+            Ok(data) => data,
+            Err(_) => { s.failed = true; return; }
+        };
+        s.dirty = false;
+        drop(s);
         let save = || -> io::Result<()> {
             use std::io::Write;
             let tmp = self.path.with_extension("tmp");
@@ -178,19 +193,24 @@ impl Monitor {
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
             let mut file = opts.open(&tmp)?;
-            file.write_all(&serde_json::to_vec(&s.history)?)?;
+            file.write_all(&data)?;
             file.sync_all()?;
             fs::rename(tmp,&self.path)
         };
-        s.failed = save().is_err();
-        s.dirty = s.failed;
+        let failed = save().is_err();
+        let mut s = self.samples.lock().unwrap();
+        s.failed = failed;
+        s.dirty |= failed;
     }
 
     pub async fn run(self: Arc<Self>) {
         let mut tick = tokio::time::interval(Duration::from_secs(3));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut n = 0;
         loop {
             tick.tick().await;
+            let mem = memory();
+            self.samples.lock().unwrap().memory = mem;
             if let Some((total,idle)) = cpu() {
                 let mut s = self.samples.lock().unwrap();
                 if let Some((prev,old_idle)) = s.last_cpu.replace((total,idle)) {
@@ -203,7 +223,8 @@ impl Monitor {
             if n==0 {
                 let disk = disk_usage().await;
                 self.samples.lock().unwrap().disk = disk;
-                self.flush();
+                let monitor = self.clone();
+                let _ = tokio::task::spawn_blocking(move || monitor.flush()).await;
             }
             n = (n+1)%10;
         }
@@ -211,23 +232,23 @@ impl Monitor {
 
     pub fn resources(&self) -> Value {
         let s = self.samples.lock().unwrap();
-        json!({"cpu":s.cpu,"disk":s.disk,"memory":memory(),"now":Utc::now().timestamp()})
+        json!({"cpu":s.cpu,"disk":s.disk,"memory":s.memory.or_else(memory),"now":Utc::now().timestamp()})
     }
 
     pub fn snapshot(&self) -> Value {
-        let (flows,count) = {
+        let (active,count) = {
             let list = self.flows.lock().unwrap();
-            let rows:Vec<_> = list.iter().take(500).map(|(id,f)| json!({
+            (list.iter().take(500).map(|(id,f)| (id.clone(), f.clone())).collect::<Vec<_>>(), list.len())
+        };
+        let flows: Vec<_> = active.into_iter().map(|(id,f)| json!({
                 "id":id,"host":f.host,"port":f.port,"network":f.network,"listener":f.listener,
                 "exit":f.exit,"age":f.since.elapsed().as_secs(),
                 "up":f.bytes.up.load(Ordering::Relaxed),"down":f.bytes.down.load(Ordering::Relaxed)
             })).collect();
-            (rows,list.len())
-        };
         let mut s = self.samples.lock().unwrap();
         self.collect(&mut s);
-        json!({"cpu":s.cpu,"disk":s.disk,"memory":memory(),"flows":flows,"count":count,
-            "ips":s.history.ips,"hours":s.history.hours,"months":s.history.months,
+        json!({"cpu":s.cpu,"disk":s.disk,"memory":s.memory.or_else(memory),"flows":flows,"count":count,
+            "ips":s.history.ips,"hours":s.history.hours,"months":s.history.months,"transferred":s.transferred,
             "now":Utc::now().timestamp(),"save_error":s.failed})
     }
 }
