@@ -16,6 +16,10 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExitState {
+    #[serde(default)]
+    reliability: HashMap<String, f64>,
+    #[serde(default)]
+    pub speed: Option<Speed>,
     pub id: String,
     #[serde(default)]
     pub trace: Trace,
@@ -28,8 +32,8 @@ pub struct ExitState {
     pub checked_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub checking: bool,
-    #[serde(skip)]
-    hola_retry_at: Option<Instant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hola_retry_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -72,12 +76,14 @@ struct Saved {
 }
 
 pub struct Engine {
+    pub monitor: Arc<crate::observe::Monitor>,
     store: Arc<Store>,
     dir: std::path::PathBuf,
     probes: HashMap<String, Vec<Probe>>,
     inner: Mutex<Inner>,
     notify: Notify,
     reload_lock: tokio::sync::Mutex<()>,
+    rotation_lock: tokio::sync::Mutex<()>,
 }
 
 struct Inner {
@@ -121,10 +127,12 @@ struct MeterCounter {
 
 
 
+
 impl Engine {
     pub fn new(store: Arc<Store>, dir: &str) -> Arc<Self> {
         let probes = check::load_probes(&std::path::Path::new(dir).join("probes.json"));
         let e = Arc::new(Engine {
+            monitor: crate::observe::Monitor::new(dir),
             store,
             dir: std::path::PathBuf::from(dir),
             probes,
@@ -143,6 +151,7 @@ impl Engine {
             }),
             notify: Notify::new(),
             reload_lock: tokio::sync::Mutex::new(()),
+            rotation_lock: tokio::sync::Mutex::new(()),
         });
         e.load();
         e
@@ -150,6 +159,23 @@ impl Engine {
 
     pub async fn run(self: Arc<Self>) {
         self.reload().await;
+        tokio::join!(self.periodic_checks(), self.retry_hola());
+    }
+
+    async fn retry_hola(self: &Arc<Self>) {
+        loop {
+            let next = self.inner.lock().unwrap().exits.values()
+                .filter_map(|x| x.hola_retry_at).min();
+            let delay = next.map(|at| at.saturating_sub(chrono::Utc::now().timestamp()))
+                .unwrap_or(30).clamp(1, 30);
+            tokio::time::sleep(Duration::from_secs(delay as u64)).await;
+            if next.is_some_and(|at| at <= chrono::Utc::now().timestamp()) {
+                self.reload().await;
+            }
+        }
+    }
+
+    async fn periodic_checks(self: &Arc<Self>) {
         loop {
             self.check_all().await;
             let mins = self.store.get().check_minutes.max(1) as u64;
@@ -244,6 +270,7 @@ impl Engine {
 
     fn sig(x: &Exit) -> String {
         let mut x = x.clone();
+        x.recover_ip = false;
         x.host_key.clear();
         x.name.clear();
         serde_json::to_string(&x).unwrap_or_default()
@@ -288,9 +315,12 @@ impl Engine {
                 }
                 let sig = Self::sig(x);
                 if x.enabled && x.kind == config::HOLA
-                    && st.exits[&x.id].hola_retry_at.is_some_and(|at| Instant::now() < at)
+                    && st.exits[&x.id].hola_retry_at.is_some_and(|at| chrono::Utc::now().timestamp() < at)
                 {
                     continue;
+                }
+                if let Some(es) = st.exits.get_mut(&x.id) {
+                    es.hola_retry_at = None;
                 }
                 let already = st.built.get(&x.id) == Some(&sig)
                     && (st.dialers.get(&x.id).is_some_and(|d| !d.stopped())
@@ -308,7 +338,6 @@ impl Engine {
                 if let Some(es) = st.exits.get_mut(&x.id) {
                     es.checking = false;
                     if !x.enabled {
-                        es.hola_retry_at = None;
                         es.up = false;
                         es.results.clear();
                         es.err.clear()
@@ -412,7 +441,7 @@ impl Engine {
                     st.built.remove(&x.id);
                     if let Some(es) = st.exits.get_mut(&x.id) {
                         es.hola_retry_at = (x.kind == config::HOLA && failure == exit::HOLA_LIMIT)
-                            .then(|| Instant::now() + Duration::from_secs(30 * 60));
+                            .then(|| chrono::Utc::now().timestamp() + 30 * 60);
                         es.err = failure;
                         es.up = false;
                         es.results.clear();
@@ -461,6 +490,8 @@ impl Engine {
             cfg.exits.iter().any(|x| {
                 x.enabled
                     && x.kind == config::HOLA
+                    && !st.exits.get(&x.id).and_then(|e| e.hola_retry_at)
+                        .is_some_and(|at| at > chrono::Utc::now().timestamp())
                     && !st.building.contains_key(&x.id)
                     && st.dialers.get(&x.id).is_none_or(|d| d.stopped())
             })
@@ -478,9 +509,31 @@ impl Engine {
         .await;
         let cfg = self.store.get();
         self.choose(&cfg, false);
+        let mut attempted = std::collections::HashSet::new();
+        for x in cfg.exits.iter().filter(|x| x.kind == config::WARP && x.enabled && x.recover_ip) {
+            let Some(issue) = self.exit_state(&x.id).and_then(|s| s.warp_issue(&cfg, x)) else {
+                continue;
+            };
+            attempted.insert(x.id.clone());
+            // A transient failure must not cost a registration.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if self.store.get().exit(&x.id) != Some(x) { continue; }
+            self.check_exit(&cfg, x).await;
+            let fresh = self.store.get();
+            if fresh.exit(&x.id) != Some(x)
+                || self.exit_state(&x.id).and_then(|s| s.warp_issue(&fresh, x)) != Some(issue.clone())
+            {
+                continue;
+            }
+            if let Err(err) = self.rotate(x, Rotation::Recovery(&issue)).await {
+                self.event("error",format!("{}: بازیابی خودکار انجام نشد؛ {err}",x.name));
+            }
+        }
+        let cfg = self.store.get();
+        self.choose(&cfg, false);
         let stuck = self.stuck_locked(&cfg);
         if cfg.auto_rotate && !stuck.is_empty() {
-            self.auto_rotate(&cfg).await;
+            self.auto_rotate(&cfg, &attempted).await;
         }
         Ok(())
     }
@@ -567,7 +620,14 @@ impl Engine {
         }
         if let Some(es) = st.exits.get_mut(&x.id) {
             if up {
+                self.monitor.record_ip(&x.id, &trace);
                 es.trace = trace;
+            }
+            es.reliability.retain(|id,_| cfg.service(id).is_some());
+            for service in cfg.services.iter().filter(|s| s.enabled && (s.priority.is_empty() || s.priority.contains(&x.id))) {
+                let success = results.get(&service.id).is_some_and(|r| r.state == check::OK);
+                let value = es.reliability.entry(service.id.clone()).or_insert(1.0);
+                *value = 0.8 * *value + if success { 0.2 } else { 0.0 };
             }
             es.up = up;
             es.err = err;
@@ -671,9 +731,9 @@ impl Engine {
                     .unwrap_or_else(|| "هیچ خروجی مجازی در دسترس نیست".into());
                 continue;
             }
-            if !cur.exit.is_empty() && works(&cur.exit) {
+            if !cfg.smart && !cur.exit.is_empty() && works(&cur.exit) {
                 cur.state = "ok".into();
-                if cur.reason == "ثابت روی این خروجی" || cur.reason.starts_with("اولویت ")
+                if cur.reason == "ثابت روی این خروجی" || cur.reason.starts_with("اولویت ") || cur.reason.starts_with("انتخاب هوشمند")
                 {
                     cur.reason = "انتخاب خودکار".into()
                 }
@@ -691,6 +751,22 @@ impl Engine {
                     {
                         pick = x.id.clone();
                         break;
+                    }
+                }
+            }
+            if cfg.smart {
+                let rank = |id: &str| {
+                    let e = &exits[id];
+                    let other_country = cfg.same_country && !prev_country.is_empty() && e.trace.country != prev_country;
+                    (other_country, e.cost(&s.id))
+                };
+                pick = cfg.exits.iter().filter(|x| works(&x.id) && dialers.contains_key(&x.id))
+                    .min_by_key(|x| rank(&x.id)).map(|x| x.id.clone()).unwrap_or_default();
+                if !pick.is_empty() && works(&cur.exit) && dialers.contains_key(&cur.exit) {
+                    let (country,cost) = rank(&cur.exit);
+                    let (next_country,next_cost) = rank(&pick);
+                    if country == next_country && next_cost as f64 >= cost as f64 * 0.8 {
+                        pick.clone_from(&cur.exit);
                     }
                 }
             }
@@ -718,8 +794,11 @@ impl Engine {
             {
                 reason = "سالم، در همان کشور قبلی".into();
             }
+            if cfg.smart {
+                reason = "انتخاب هوشمند با توجه به تأخیر، پایداری و سرعت".into();
+            }
             if !quiet && !cur.exit.is_empty() && cur.exit != pick {
-                let why = describe_state(exits.get(&cur.exit), &s.id);
+                let why = if cfg.smart && works(&cur.exit) { "مسیر بهتری پیدا شد" } else { describe_state(exits.get(&cur.exit), &s.id) };
                 let from = cfg
                     .exit(&cur.exit)
                     .map(|x| x.name.clone())
@@ -787,23 +866,21 @@ impl Engine {
         out
     }
 
-    async fn auto_rotate(self: &Arc<Self>, cfg: &Config) {
+    async fn auto_rotate(self: &Arc<Self>, cfg: &Config, attempted: &std::collections::HashSet<String>) {
         for x in &cfg.exits {
-            if x.kind != config::WARP || !x.enabled {
+            if x.kind != config::WARP || !x.enabled || attempted.contains(&x.id)
+                || !self.exit_state(&x.id).is_some_and(|s| s.up && s.warp_issue(cfg,x).is_none()) {
                 continue;
             }
             for _ in 0..2 {
-                if !self.take_rotation(cfg.rotate_hourly) {
-                    return;
-                }
-                if self.rotate(&x.id, "خودکار").await.is_err() {
+                let current = self.store.get();
+                let Some(exit) = current.exit(&x.id) else { break };
+                if !current.auto_rotate { return; }
+                if let Err(err) = self.rotate(exit, Rotation::NoRoute).await {
+                    self.event("error",format!("{}: تعویض خودکار انجام نشد؛ {err}",x.name));
                     return;
                 }
                 let fresh = self.store.get();
-                if let Some(ex) = fresh.exit(&x.id).cloned() {
-                    self.check_exit(&fresh, &ex).await;
-                }
-                self.choose(&fresh, false);
                 if self.stuck_locked(&fresh).is_empty() {
                     return;
                 }
@@ -824,54 +901,120 @@ impl Engine {
     }
 
     pub async fn rotate_manual(self: &Arc<Self>, id: &str) -> Result<(), String> {
-        self.rotate(id, "دستی").await?;
         let cfg = self.store.get();
-        if let Some(x) = cfg.exit(id).cloned() {
-            self.check_exit(&cfg, &x).await;
-        }
-        self.choose(&cfg, false);
+        let x = cfg.exit(id).ok_or("گذرگاه پیدا نشد")?;
+        self.rotate(x, Rotation::Manual).await?;
         self.save();
         Ok(())
     }
 
-    async fn rotate(self: &Arc<Self>, id: &str, why: &str) -> Result<(), String> {
+    async fn rotate(self: &Arc<Self>, x: &Exit, mode: Rotation<'_>) -> Result<(), String> {
+        let _guard = self.rotation_lock.try_lock().map_err(|_| "تعویض IP در حال انجام است.")?;
+        let id = &x.id;
         let cfg = self.store.get();
-        let x = cfg
-            .exit(id)
-            .cloned()
-            .ok_or_else(|| "exit not found".to_string())?;
-        if x.kind != config::WARP {
-            return Err("only WARP exits can get a new IP".into());
+        if x.kind != config::WARP || !x.enabled || cfg.exit(id) != Some(x) {
+            return Err("گذرگاه WARP فعال نیست یا تنظیمات تغییر کرده است.".into());
+        }
+        if !matches!(mode, Rotation::Manual) && !self.take_rotation(cfg.rotate_hourly) {
+            return Err("سقف تعویض IP در ساعت پر شده است.".into());
         }
         let old = self.exit_state(id).map(|s| s.trace.ip).unwrap_or_default();
-        let acc = match warp::register(&x.license).await {
-            Ok(a) => a,
-            Err(err) => {
-                self.event("error", format!("{}: IP تازه گرفته نشد: {}", x.name, err));
-                return Err(err);
+        let acc = warp::register(&x.license).await?;
+        if x.account.as_ref().is_some_and(|a| a.plus) && !acc.plus {
+            return Err("حساب تازه WARP+ نیست؛ حساب قبلی حفظ شد.".into());
+        }
+        let candidate = warp::start(&acc).await?;
+        let trace = check::trace_exit(candidate.as_ref(), Duration::from_secs(12)).await
+            .map_err(|_| "مسیر تازه پاسخ نداد؛ حساب قبلی حفظ شد.")?;
+        if trace.ip.parse::<std::net::IpAddr>().is_err() || trace.ip == old {
+            return Err("نشانی متفاوتی دریافت نشد؛ حساب قبلی حفظ شد.".into());
+        }
+        if let Rotation::Recovery(WarpIssue::Service(svc)) = mode {
+            let service = cfg.service(svc).ok_or("سرویس حذف شده است.")?;
+            let result = check::service(&Protected(candidate.clone()), &self.probes_for(service)).await;
+            if result.state != check::OK {
+                return Err("سرویس با IP تازه هم در دسترس نبود؛ حساب قبلی حفظ شد.".into());
             }
-        };
+        }
+        let lock = self.reload_lock.lock().await;
+        let mut replacement = x.clone();
+        replacement.account = Some(acc);
         self.store.update(|c| {
+            if (matches!(mode, Rotation::Recovery(_)) && (!x.recover_ip || c.services != cfg.services))
+                || (matches!(mode, Rotation::NoRoute) && !c.auto_rotate) {
+                return Err("تنظیمات سرویس‌ها تغییر کرد.".into());
+            }
             let ex = c
                 .exit_mut(id)
-                .filter(|ex| **ex == x)
+                .filter(|ex| **ex == *x)
                 .ok_or("تنظیمات تغییر کرده است")?;
-            ex.account = Some(acc);
+            *ex = replacement.clone();
             Ok(())
         })?;
-        self.reload().await;
-        if x.enabled && self.dialer(id).is_none() {
-            return Err("گذرگاه در دسترس نیست".into());
+        // Keep the tested tunnel; a second connection can get a different address.
+        let previous = {
+            let mut st = self.inner.lock().unwrap();
+            st.built.insert(id.clone(),Self::sig(&replacement));
+            st.exits.insert(id.clone(),ExitState {
+                id:id.clone(), up:true, trace:trace.clone(), ..Default::default()
+            });
+            st.dialers.insert(id.clone(),candidate)
+        };
+        drop(lock);
+        if let Some(previous) = previous {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(90)).await;
+                previous.close();
+            });
         }
-        let mut text = format!("{}: حساب تازه ({})", x.name, why);
+        self.monitor.record_ip(id,&trace);
+        let why = match mode {
+            Rotation::Manual => "دستی",
+            Rotation::NoRoute => "خودکار",
+            Rotation::Recovery(_) => "بازیابی خودکار",
+        };
+        let mut text = format!("{}: IP تازه {} ({})", x.name, trace.ip, why);
         if !old.is_empty() {
             text.push_str("، IP قبلی ");
             text.push_str(&old);
         }
         self.event("rotate", text);
+        self.check_exit(&self.store.get(), &replacement).await;
+        self.choose(&self.store.get(),false);
         Ok(())
     }
 }
+
+enum Rotation<'a> {
+    Manual,
+    NoRoute,
+    Recovery(&'a WarpIssue),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum WarpIssue {
+    Offline,
+    Service(String),
+}
+
+impl ExitState {
+    fn warp_issue(&self, cfg: &Config, x: &Exit) -> Option<WarpIssue> {
+        if !x.enabled || x.kind != config::WARP || x.account.is_none()
+            || self.checking || self.checked_at.is_none() {
+            return None;
+        }
+        if !self.up {
+            return (self.err.contains("timeout") || self.err.starts_with("trace: 403")
+                || self.err == "اتصال رد شد").then_some(WarpIssue::Offline);
+        }
+        cfg.services.iter().filter(|s| s.enabled && (s.pin.is_empty() || s.pin == x.id)
+            && (s.priority.is_empty() || s.priority.contains(&x.id)))
+            .find(|s| self.results.get(&s.id).is_some_and(|r| {
+                r.state == check::CHALLENGE && r.detail.contains("→ 403")
+            })).map(|s| WarpIssue::Service(s.id.clone()))
+    }
+}
+
 
 fn describe_state(st: Option<&ExitState>, svc: &str) -> &'static str {
     let Some(st) = st else {
@@ -909,6 +1052,24 @@ fn friendly(kind: &str, err: &str) -> String {
 pub struct Meter {
     inner: BoxStream,
     counter: Arc<MeterCounter>,
+    ticket: crate::observe::Ticket,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Speed {
+    download: f64,
+    upload: f64,
+    at: i64,
+}
+
+impl ExitState {
+    fn cost(&self, service: &str) -> u64 {
+        let reliability = self.reliability.get(service).copied().unwrap_or(1.0);
+        let speed = self.speed.as_ref().filter(|s| chrono::Utc::now().timestamp()-s.at < 86400);
+        let throughput = speed.map(|s| (s.download * 0.8 + s.upload * 0.2).clamp(1.,100.)).unwrap_or(10.);
+        let latency = self.results[service].ms.max(1) as f64 + self.trace.ms.max(0) as f64;
+        (latency + 2500. * (1.-reliability) + 1000./throughput) as u64
+    }
 }
 struct Protected(Arc<dyn Dialer>);
 #[async_trait::async_trait]
@@ -942,10 +1103,12 @@ impl AsyncRead for Meter {
         cx: &mut std::task::Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> std::task::Poll<io::Result<()>> {
+        self.ticket.check(cx)?;
         let before = buf.filled().len();
         let p = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
         if let std::task::Poll::Ready(Ok(())) = &p {
             let n = buf.filled().len().saturating_sub(before);
+            self.ticket.record(false,n);
             self.counter.bytes.fetch_add(n as i64, Ordering::Relaxed);
         }
         p
@@ -957,8 +1120,10 @@ impl AsyncWrite for Meter {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
+        self.ticket.check(cx)?;
         let p = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
         if let std::task::Poll::Ready(Ok(n)) = &p {
+            self.ticket.record(true,*n);
             self.counter.bytes.fetch_add(*n as i64, Ordering::Relaxed);
         }
         p
@@ -1000,6 +1165,37 @@ impl Engine {
             }
         }
         out
+    }
+
+    pub async fn speed(&self, id: &str) -> Result<Speed,String> {
+        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _guard = LOCK.try_lock().map_err(|_| "آزمون دیگری در حال اجراست")?;
+        let dial = self.dialer(id).ok_or("گذرگاه متصل نیست")?;
+        let protected = Protected(dial.clone());
+        let mut rates = [0.;2];
+        for (i,(method,url,size)) in [
+            ("GET","https://speed.cloudflare.com/__down?bytes=1048576",1048576usize),
+            ("POST","https://speed.cloudflare.com/__up",262144usize)
+        ].into_iter().enumerate() {
+            let payload = (i==1).then(||vec![0u8;size]);
+            let start = Instant::now();
+            let answer = crate::httpc::request(&protected,method,url,
+                &[("Content-Type".into(),"application/octet-stream".into()),("Cache-Control".into(),"no-cache".into())],
+                payload,false,Duration::from_secs(20),1048577,Arc::new(crate::stream::tls_config()))
+                .await.map_err(|e| format!("آزمون سرعت: {}",crate::httpc::short_err(&e)))?;
+            if !(200..300).contains(&answer.status) || (i==0 && answer.body.len()!=size) {
+                return Err(format!("پاسخ نامعتبر آزمون سرعت · HTTP {}", answer.status));
+            }
+            rates[i] = size as f64 * 8. / start.elapsed().as_secs_f64().max(0.001) / 1e6;
+        }
+        let result = Speed {download:rates[0],upload:rates[1],at:chrono::Utc::now().timestamp()};
+        {
+            let mut st = self.inner.lock().unwrap();
+            if !st.dialers.get(id).is_some_and(|d|Arc::ptr_eq(d,&dial)) {return Err("گذرگاه تغییر کرد".into());}
+            st.exits.get_mut(id).ok_or("گذرگاه حذف شد")?.speed = Some(result.clone());
+        }
+        self.refresh_selection();
+        Ok(result)
     }
 
     pub async fn inspect(&self, svc: &str, exit_id: &str) -> Result<Vec<check::Answer>, String> {
@@ -1154,7 +1350,7 @@ impl Engine {
             )
             .await;
             if let Ok(Ok(stream)) = result {
-                return Ok(stream);
+                return Ok(self.meter(q,&decision.target,stream,None));
             }
             {
                 let mut st = self.inner.lock().unwrap();
@@ -1212,20 +1408,23 @@ impl Engine {
                     .await?
             }
         };
-        let Some(rule) = rule else { return Ok(conn) };
-        // meter
-        let counter = {
+        Ok(self.meter(q,&decision.target,conn,rule))
+    }
+
+    fn meter(&self,q:&policy::Query,target:&str,conn:BoxStream,rule:Option<policy::Rule>) -> BoxStream {
+        let counter = if let Some(rule) = rule {
             let mut st = self.inner.lock().unwrap();
             st.counters
                 .entry((q.listener.clone(), rule))
                 .or_default()
                 .clone()
-        };
+        } else { Arc::default() };
         counter.connections.fetch_add(1, Ordering::Relaxed);
-        Ok(Box::new(Meter {
+        Box::new(Meter {
+            ticket: self.monitor.open(q,target),
             inner: conn,
             counter,
-        }))
+        })
     }
 
     fn save(&self) {

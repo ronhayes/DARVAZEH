@@ -1,3 +1,4 @@
+<p align="center"><strong>فارسی</strong> · <a href="README.en.md">English</a></p>
 <p align="center">
   <a href="https://ronhayes.github.io/DARVAZEH/"><img src="assets/static/shahrah.svg" width="680" alt="دروازه و کاروان در مسیر طلوع"></a>
 </p>
@@ -187,9 +188,9 @@ curl --max-time 15 -I --proxy http://127.0.0.1:PORT https://example.com
 </div>
 
 ```bash
-git clone --depth 1 --branch v1.1.0 https://github.com/ronhayes/DARVAZEH.git &&
+git clone --depth 1 --branch v1.1.2 https://github.com/ronhayes/DARVAZEH.git &&
 cd DARVAZEH &&
-DARVAZEH_VERSION=v1.1.0 cargo build --release --locked &&
+DARVAZEH_VERSION=v1.1.2 cargo build --release --locked &&
 sudo bash install.sh --binary ./target/release/darvazeh
 ```
 

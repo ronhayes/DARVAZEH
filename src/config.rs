@@ -33,6 +33,7 @@ pub struct Config {
     pub services: Vec<Service>,
     pub check_minutes: i64,
     pub same_country: bool,
+    pub smart: bool,
     pub auto_rotate: bool,
     pub rotate_hourly: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -49,6 +50,7 @@ impl Default for Config {
             services: Vec::new(),
             check_minutes: 0,
             same_country: false,
+            smart: false,
             auto_rotate: false,
             rotate_hourly: 0,
             other: String::new(),
@@ -92,6 +94,8 @@ impl Default for Proxy {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Exit {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub recover_ip: bool,
     pub id: String,
     pub kind: String,
     pub name: String,
@@ -509,6 +513,28 @@ impl Config {
 }
 
 impl Panel {
+    pub fn username(raw: &str) -> Result<&str, String> {
+        let user = raw.trim();
+        if !(1..=64).contains(&user.chars().count())
+            || !user.chars().all(|c| c.is_alphanumeric() || "._-@+".contains(c))
+        {
+            return Err("نام کاربری باید ۱ تا ۶۴ نویسه و شامل حروف، عدد یا . _ - @ + باشد.".into());
+        }
+        Ok(user)
+    }
+
+    pub fn normalize_path(raw: &str) -> Result<String, String> {
+        let value = raw.trim();
+        let value = value.strip_prefix('/').unwrap_or(value);
+        let value = value.strip_suffix('/').unwrap_or(value);
+        if !(4..=64).contains(&value.len())
+            || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("مسیر باید ۴ تا ۶۴ نویسه باشد؛ فقط حروف انگلیسی، عدد، خط تیره و زیرخط مجاز است.".into());
+        }
+        Ok(value.to_owned())
+    }
+
     pub fn set_password(&mut self, pass: &str) {
         self.salt = random_string(16);
         let mut h = Sha256::new();

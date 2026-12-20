@@ -4,7 +4,8 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const fa = (n) => Number(n).toLocaleString("fa-IR");
+localizeShell();
+const fa = (n) => Number(n).toLocaleString(LOCALE);
 const SVGNS = "http://www.w3.org/2000/svg";
 
 function h(tag, attrs, ...kids) {
@@ -50,23 +51,23 @@ function art(markup, cls) {
 const ltr = (t, cls) => h("span", { class: "ltr" + (cls ? " " + cls : ""), dir: "ltr" }, t);
 
 function ago(iso) {
-  if (!iso || iso.startsWith("0001")) return "هنوز تست نشده";
+  if (!iso || iso.startsWith("0001")) return i18n("هنوز تست نشده","Not tested yet");
   const sec = Math.max(0, (Date.now() - new Date(iso)) / 1000);
-  if (sec < 50) return "همین الان";
-  if (sec < 3600) return fa(Math.round(sec / 60)) + " دقیقه پیش";
-  if (sec < 86400) return fa(Math.round(sec / 3600)) + " ساعت پیش";
-  return fa(Math.round(sec / 86400)) + " روز پیش";
+  if (sec < 50) return i18n("همین الان","Just now");
+  if (sec < 3600) return fa(Math.round(sec / 60)) + i18n(" دقیقه پیش"," min ago");
+  if (sec < 86400) return fa(Math.round(sec / 3600)) + i18n(" ساعت پیش"," hr ago");
+  return fa(Math.round(sec / 86400)) + i18n(" روز پیش"," days ago");
 }
 function clock(iso) {
   const d = new Date(iso);
-  return d.toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 }
 function day(iso) {
   const d = new Date(iso), now = new Date();
-  if (d.toDateString() === now.toDateString()) return "امروز";
+  if (d.toDateString() === now.toDateString()) return i18n("امروز","Today");
   const y = new Date(now - 864e5);
-  if (d.toDateString() === y.toDateString()) return "دیروز";
-  return d.toLocaleDateString("fa-IR", { month: "long", day: "numeric" });
+  if (d.toDateString() === y.toDateString()) return i18n("دیروز","Yesterday");
+  return d.toLocaleDateString(LOCALE, { month: "long", day: "numeric" });
 }
 
 let toastTimer;
@@ -87,8 +88,31 @@ async function api(method, path, body, signal) {
     signal,
   });
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && path !== "login") { showLogin(); throw new Error(data.error || "وارد نشده‌اید"); }
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (r.status === 401 && path !== "login") { if(!addressChanged)showLogin(); throw new Error(serverText(data.error) || i18n("وارد نشده‌اید","Sign in required")); }
+  if (!r.ok) throw new Error(serverText(data.error) || r.statusText);
+  if(LANG==="en"){
+    if(path==="state"){
+      for(const exit of data.exits){
+        if((exit.id==="ipv4" && exit.name==="IPv4 سرور")||(exit.id==="ipv6" && exit.name==="IPv6 سرور")){
+          exit.originalName=exit.name;
+          exit.name=serverText(exit.name);
+        }
+      }
+      for(const exit of data.live.exits||[]){
+        if(exit.err)exit.err=serverText(exit.err);
+        for(const result of Object.values(exit.results||{}))if(result.detail)result.detail=serverText(result.detail);
+      }
+      for(const service of data.live.services||[])if(service.reason)service.reason=serverText(service.reason);
+      for(const event of data.live.events||[])event.text=serverText(event.text);
+    }
+    if(path==="routing")for(const category of data.categories||[])category.Name=serverText(category.Name);
+    if(path==="dns/test")data.resolver=serverText(data.resolver);
+    if(path==="routing/test" || path==="routing/preview"){
+      data.DNS=serverText(data.DNS);
+      if(!data.Index)data.Reason=serverText(data.Reason);
+    }
+    if(path==="release/status" && data.error)data.error=serverText(data.error);
+  }
   return data;
 }
 
@@ -106,8 +130,8 @@ async function act(btn, fn, done) {
 }
 
 async function copy(text) {
-  try { await navigator.clipboard.writeText(text); toast("کپی شد"); }
-  catch { prompt("کپی کنید:", text); }
+  try { await navigator.clipboard.writeText(text); toast(i18n("کپی شد","Copied")); }
+  catch { prompt(i18n("کپی کنید:","Copy:"), text); }
 }
 
 /* ============================ art ============================ */
@@ -147,37 +171,47 @@ function serviceLogo(sv){
   return badge;
 }
 // What a "geo" answer means differs for YouTube: Premium isn't sold there.
-const stateWord = (svcId, st) => svcId === "youtube" && st === "geo" ? "بدون Premium" : STATE_WORD[st];
+const stateWord = (svcId, st) => svcId === "youtube" && st === "geo" ? i18n("بدون Premium","No Premium") : STATE_WORD[st];
 
 /* ============================ state ============================ */
 
 let S = null;
 let pollTimer;
+let addressChanged=false;
 let view = "dashboard";
 const ui = { selected: undefined, zoom: 1, cx: 500, cy: 197, mapExpanded: false };
 
-const STATE_WORD = { ok: "باز", geo: "کشور بسته", challenge: "کپچا", error: "وصل نشد", down: "بسته" };
-const KIND_WORD = { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: "IPv4", direct6: "IPv6", psiphon: "سایفون", opera: "Opera", ssh: "SSH" };
+const STATE_WORD = { ok: i18n("باز","Available"), geo: i18n("کشور بسته","Region restricted"), challenge: i18n("کپچا","Challenge"), error: i18n("وصل نشد","Failed"), down: i18n("بسته","Unavailable") };
+const KIND_WORD = { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: "IPv4", direct6: "IPv6", psiphon: i18n("سایفون","Psiphon"), opera: "Opera", ssh: "SSH" };
 KIND_WORD.hola = "Hola";
-const OPERA_WORD = { EU: "اروپا", AS: "آسیا", AM: "آمریکا" };
+const OPERA_WORD = { EU: i18n("اروپا","Europe"), AS: i18n("آسیا","Asia"), AM: i18n("آمریکا","Americas") };
 // What the small line under an exit's name says about its kind.
 const kindLine = (x) => KIND_WORD[x.kind] + (x.plus ? "+" : "") +
-  (x.kind === "opera" ? "، " + OPERA_WORD[x.region] : ["psiphon","hola"].includes(x.kind) ? "، " + (x.region ? country(x.region) : "بهترین کشور") : "");
+  (x.kind === "opera" ? i18n("، ",", ") + OPERA_WORD[x.region] : ["psiphon","hola"].includes(x.kind) ? i18n("، ",", ") + (x.region ? country(x.region) : i18n("بهترین کشور","Best region")) : "");
 
-const liveExit = (id) => (S.live.exits || []).find((x) => x.id === id) || { results: {}, trace: {} };
+const liveExit = (id) => {
+  const live=(S.live.exits || []).find((x) => x.id === id) || { results: {}, trace: {} };
+  if(!live.hola_retry_at)return live;
+  const time=new Date(live.hola_retry_at*1000).toLocaleString(LOCALE,{dateStyle:"short",timeStyle:"short"});
+  return {...live,err:i18n(`محدودیت موقت Hola · تلاش خودکار بعدی: ${time} به وقت دستگاه شما`,`Temporary Hola restriction · Next retry: ${time} local time`)};
+};
 const liveSvc = (id) => (S.live.services || []).find((x) => x.id === id) || {};
 const exitOf = (id) => S.exits.find((x) => x.id === id);
-const country = (cc) => (COUNTRIES[cc] || [0, 0, cc || "نامشخص"])[2];
+const countryNames = LANG==="en" && Intl.DisplayNames ? new Intl.DisplayNames(["en"],{type:"region"}) : null;
+const country = cc => LANG==="en" ? (/^[a-z]{2}$/i.test(cc)&&countryNames ? countryNames.of(cc.toUpperCase()) : cc||"Unknown") :
+  (COUNTRIES[cc] || [0, 0, cc || "نامشخص"])[2];
 const usersOf = (exitId) => S.services.filter((sv) => sv.enabled && liveSvc(sv.id).exit === exitId);
 
 async function refresh(force) {
   S = await api("GET", "state");
+  if(addressChanged)return;
   render(force);
   checkReleaseNotice();
 }
 
 function poll() {
   clearTimeout(pollTimer);
+  if(addressChanged)return;
   const busy = S && (S.live.running || (S.live.exits || []).some((x) => x.checking));
   pollTimer = setTimeout(async () => {
     if (!document.hidden) { try { await refresh(false); } catch {} }
@@ -213,15 +247,21 @@ $("#login-form").addEventListener("submit", async (ev) => {
   } catch (e) { $("#login-error").textContent = e.message; }
 });
 $("#logout").addEventListener("click", async () => { await api("POST", "logout").catch(() => {}); showLogin(); });
-$("#check-now").addEventListener("click", (ev) => act(ev.currentTarget, () => api("POST", "check"), "تست همه‌ی خروجی‌ها شروع شد").then(poll));
+$("#check-now").addEventListener("click", (ev) => act(ev.currentTarget, () => api("POST", "check"), i18n("تست همه‌ی خروجی‌ها شروع شد","Testing all exits")).then(poll));
 
 /* ============================ router ============================ */
 
-const VIEWS = ["dashboard", "services", "tests", "connect", "routing", "history", "settings"];
+const VIEWS = ["dashboard", "observe", "services", "tests", "connect", "routing", "history", "settings"];
+// Reset only on a browser reload. Keep direct links and in-panel navigation intact.
+if (!languageSwitch && performance.getEntriesByType("navigation")[0]?.type === "reload") {
+  history.scrollRestoration = "manual";
+  history.replaceState(history.state, "", "#dashboard");
+}
 function route() {
-  const v = location.hash==="#update" ? "settings" : location.hash.slice(1);
+  if(addressChanged)return;
+  const v = ["#update","#backup"].includes(location.hash) ? "settings" : location.hash.slice(1);
   if(view==="routing" && v!=="routing" && $(".routing-desk [data-dirty=true]") &&
-    !confirm("صفحهٔ روتینگ را بدون ذخیرهٔ تغییرات ترک می‌کنید؟")){
+    !confirm(i18n("صفحهٔ روتینگ را بدون ذخیرهٔ تغییرات ترک می‌کنید؟","Leave Routing without saving changes?"))){
     history.replaceState(null,"","#routing");
     return;
   }
@@ -237,10 +277,10 @@ window.addEventListener("hashchange", route);
 function render(force) {
   if (!S) return;
   const v = $("#view");
-  const hasForm = view === "connect" || view === "settings" || view === "routing";
+  const hasForm = view === "connect" || view === "settings" || view === "routing" || view === "observe";
   if ((!force && hasForm) || (view==="routing" && $(".routing-desk",v))) { updateLive(); return; }
   closeMenu();
-  const fn = { dashboard: viewDashboard, services: viewServices, tests: viewTests, connect: viewConnect, routing:viewRouting, history: viewHistory, settings: viewSettings }[view];
+  const fn = { dashboard: viewDashboard, observe:viewObserve, services: viewServices, tests: viewTests, connect: viewConnect, routing:viewRouting, history: viewHistory, settings: viewSettings }[view];
   const previous = $(".svc-list", v);
   const matrixOffset = $(".matrix-scroll",v)?.scrollLeft;
   const offset = previous?.scrollTop || 0;
@@ -263,6 +303,7 @@ function render(force) {
 function updateLive() {
   $("#check-now").disabled = S.live.running;
   $(".route-work")?.refreshLive?.();
+  $(".observatory")?.refreshLive?.();
 }
 
 function head(title, sub, ...tools) {
@@ -277,15 +318,15 @@ function head(title, sub, ...tools) {
 /* ============================ dashboard ============================ */
 
 function summaryLine() {
-  if (S.live.running) return "در حال تست همه‌ی خروجی‌ها…";
+  if (S.live.running) return i18n("در حال تست همه‌ی خروجی‌ها…","Testing all exits\u2026");
   const on = S.services.filter((x) => x.enabled);
   const bad = on.filter((x) => liveSvc(x.id).state !== "ok");
-  if (!on.length) return "هیچ سرویسی روشن نیست.";
-  return (bad.length ? bad.map((x) => x.name).join("، ") + " مشکل دارد. " : "همه‌ی سرویس‌ها باز هستند. ") + "آخرین تست " + ago(S.live.last_run) + ".";
+  if (!on.length) return i18n("هیچ سرویسی روشن نیست.","No services enabled.");
+  return (bad.length ? bad.map((x) => x.name).join(i18n("، ",", ")) + i18n(" مشکل دارد. "," unavailable. ") : i18n("همه‌ی سرویس‌ها باز هستند. ","All services available. ")) + i18n("آخرین تست ","Last test: ") + ago(S.live.last_run) + ".";
 }
 
 function viewDashboard() {
-  const host = S.host.hostname || "این سرور";
+  const host = S.host.hostname || i18n("این سرور","This server");
   const open = S.exits.filter(x => x.enabled && liveExit(x.id).up).length;
   const services = S.services.filter(x => x.enabled);
   const reachable = services.filter(x => liveSvc(x.id).state === "ok").length;
@@ -293,29 +334,30 @@ function viewDashboard() {
   return h("div", {class:"citadel ancient royal"},
     h("header", {class:"road-hero"},
       h("div", {class:"road-copy"},
-        h("div", {class:"road-sign"}, "شاه‌راه دروازه"),
-        h("h1", {}, "دروازه‌ای به ارتباط آزاد"),
-        h("p", {}, "مدیریت مستقل مسیر خروجی و ترافیک شبکه"),
+        h("div", {class:"road-sign"}, i18n("شاه‌راه دروازه","DARVAZEH")),
+        h("h1", {}, i18n("دروازه‌ای به ارتباط آزاد","Your gateway to the web")),
+        h("p", {}, i18n("مدیریت مستقل مسیر خروجی و ترافیک شبکه","Manage outbound routes and network traffic")),
         h("div", {class:"court-actions"},
-          h("button", {class:"pill", type:"button", onclick:()=>openExit(null)}, icon("plus"), "افزودن گذرگاه"),
-          h("button", {class:"pill", type:"button", onclick:()=>location.hash="#connect"}, "اتصال به 3x-ui"))),
+          h("button", {class:"pill", type:"button", onclick:()=>openExit(null)}, icon("plus"), i18n("افزودن گذرگاه","Add exit")),
+          h("button", {class:"pill", type:"button", onclick:()=>location.hash="#connect"}, i18n("اتصال به 3x-ui","Connect to 3x-ui")))),
       h("img", {src:"shahrah.svg", alt:"", class:"road-art"})),
     h("div", {class:"road-report"},
       h("div", {class:"report-host", "data-status":state}, ltr(host), h("small", {}, summaryLine())),
-      h("a", {href:"#tests"}, h("b", {}, fa(open)+" از "+fa(S.exits.length)), "گذرگاه باز"),
-      h("a", {href:"#tests"}, h("b", {}, fa(reachable)+" از "+fa(services.length)), "سرویس در دسترس")),
-    h("section", {class:"passage-hall"}, h("div", {class:"section-inscription"}, h("span", {}, "۰۱"), h("h2", {}, "گذرگاه‌ها"), h("small", {}, "برای نمایش مسیر روی نقشه، گذرگاه را انتخاب کنید.")), exitRow()),
-    h("div", {class:"road-atlas"}, h("section", {}, h("div", {class:"section-inscription"}, h("span", {}, "۰۲"), h("h2", {}, "اطلس راه‌ها")), mapCard()), h("aside", {}, h("div", {class:"section-inscription"}, h("span", {}, "۰۳"), h("h2", {}, "دیده‌بانی")), gaugeCard(), servicesCard())));
+      h("a", {href:"#tests"}, h("b", {}, fa(open)+i18n(" از "," of ")+fa(S.exits.length)), i18n("گذرگاه باز","Exits online")),
+      h("a", {href:"#tests"}, h("b", {}, fa(reachable)+i18n(" از "," of ")+fa(services.length)), i18n("سرویس در دسترس","Services available"))),
+    resourcePanel(S.resources,true),
+    h("section", {class:"passage-hall"}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۱","01")), h("h2", {}, i18n("گذرگاه‌ها","Exits")), h("small", {}, i18n("برای نمایش مسیر روی نقشه، گذرگاه را انتخاب کنید.","Select an exit to show its route on the map."))), exitRow()),
+    h("div", {class:"road-atlas"}, h("section", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۲","02")), h("h2", {}, i18n("اطلس راه‌ها","Route map"))), mapCard()), h("aside", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۳","03")), h("h2", {}, i18n("دیده‌بانی","Overview"))), gaugeCard(), servicesCard())));
 }
 
 function exitMeta(x) {
   const live = liveExit(x.id);
-  if (!x.enabled) return [h("span", {}, "خاموش")];
-  if (live.checking) return [h("span", {}, "در حال تست…")];
-  if (live.err) return [h("span", { class: live.err.startsWith("در حال") ? "" : "bad" }, live.err)];
-  if (!live.trace || !live.trace.ip) return [h("span", {}, "هنوز تست نشده")];
+  if (!x.enabled) return [h("span", {}, i18n("خاموش","Off"))];
+  if (live.checking) return [h("span", {}, i18n("در حال تست…","Testing\u2026"))];
+  if (live.err) return [h("span", { class: live.err.startsWith(i18n("در حال","Starting")) ? "" : "bad" }, live.err)];
+  if (!live.trace || !live.trace.ip) return [h("span", {}, i18n("هنوز تست نشده","Not tested yet"))];
   const n = usersOf(x.id).length;
-  return [h("span", {}, country(live.trace.country)), h("span", {}, ltr(live.trace.ms + " ms")), n ? h("span", {}, fa(n) + " سرویس") : null];
+  return [h("span", {}, country(live.trace.country)), h("span", {}, ltr(live.trace.ms + " ms")), n ? h("span", {}, fa(n) + i18n(" سرویس"," services")) : null];
 }
 
 function measuredIP(id) {
@@ -323,33 +365,46 @@ function measuredIP(id) {
   const live = liveExit(id);
   if (!live.up || !live.trace?.ip) return null;
   return h("bdi", {class:"measured-ip",dir:"ltr",
-    title:"IP خروجی در آخرین آزمون موفق؛ ممکن است با هر اتصال تغییر کند"}, live.trace.ip);
+    title:i18n("IP خروجی در آخرین آزمون موفق؛ ممکن است با هر اتصال تغییر کند","Last verified exit IP. It may change with each connection.")}, live.trace.ip);
+}
+
+function warpRecovery(x){
+  const enabled=!!x.recover_ip;
+  const label=i18n("تعویض خودکار IP برای ","Automatic IP recovery for ")+x.name;
+  const hint=i18n("پس از دو آزمون ناموفق اتصال یا دو پاسخ ۴۰۳، نشانی تازه بررسی می‌شود. سقف تلاش در تنظیمات پایش تعیین می‌شود.","After two failed checks or two 403 responses, test a new IP. Set the hourly limit under Monitoring.");
+  return h("button",{type:"button",class:"warp-recovery",role:"switch",
+    "aria-label":label,"aria-checked":String(enabled),title:hint,
+    onclick:ev=>act(ev.currentTarget,
+      ()=>api("PUT","exits/"+x.id,{recover_ip:!enabled}),
+      enabled?i18n("تعویض خودکار این گذرگاه خاموش شد.","Automatic recovery disabled for this exit."):hint)},
+    h("i",{"aria-hidden":"true"}),i18n("تعویض خودکار IP","Auto IP recovery"),h("small",{},enabled?i18n("روشن","On"):i18n("خاموش","Off")));
 }
 
 function exitRow() {
-  const row = h("div", { class: "exits", role: "list", "aria-label": "خروجی‌ها" });
+  const row = h("div", { class: "exits", role: "list", "aria-label": i18n("خروجی‌ها","Exits") });
   for (const x of S.exits) {
     const card = h("div", {
       class: "card exit-card" + (x.enabled ? "" : " off"), "data-state": !x.enabled ? "off" : liveExit(x.id).checking ? "pending" : liveExit(x.id).up ? "up" : "unknown", role: "listitem", tabindex: "0",
       "aria-pressed": ui.selected === x.id ? "true" : "false",
-      onclick: (ev) => { if (!ev.target.closest(".more")) selectExit(x.id); },
-      ondblclick: (ev) => { if (!ev.target.closest(".more")) openExit(x); },
-      title: "دو بار بزنید تا ویرایش شود",
-      onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectExit(x.id); } },
+      onclick: (ev) => { if (!ev.target.closest("button")) selectExit(x.id); },
+      ondblclick: (ev) => { if (!ev.target.closest("button")) openExit(x); },
+      title: i18n("دو بار بزنید تا ویرایش شود","Double-click to edit"),
+      onkeydown: (ev) => { if (ev.target===ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); selectExit(x.id); } },
     },
       h("div", {class:"gate-stage", "aria-hidden":"true"}, h("div", {class:"gate-opening"}, h("i", {class:"gate-leaf right"}), h("i", {class:"gate-leaf left"}), h("span", {class:"gate-beam"}), h("span", {class:"gate-road"}))),
-      h("div", {class:"gate-status"}, !x.enabled ? "غیرفعال" : liveExit(x.id).checking ? "در حال بررسی" : liveExit(x.id).up ? "گذرگاه باز" : liveExit(x.id).err ? "اتصال ناموفق" : "در انتظار تست"),
+      h("div", {class:"gate-status"}, !x.enabled ? i18n("غیرفعال","Disabled") : liveExit(x.id).checking ? i18n("در حال بررسی","Checking") : liveExit(x.id).up ? i18n("گذرگاه باز","Exits online") : liveExit(x.id).err ? i18n("اتصال ناموفق","Connection failed") : i18n("در انتظار تست","Awaiting test")),
       thumb(x.kind),
       h("div", { class:"gate-info" },
         h("div", { class: "name" }, x.name, x.plus ? h("span", { class: "chip" }, "+") : null),
         measuredIP(x.id),
         h("div", { class: "sub" }, exitMeta(x))),
-      h("button", { class: "round small more", type: "button", "aria-label": "کارهای " + x.name, "aria-haspopup": "menu",
+      x.kind==="warp" ? warpRecovery(x) : null,
+      h("button", { class: "round small more", type: "button", "aria-label": i18n("کارهای ","Actions for ") + x.name, "aria-haspopup": "menu",
         onclick: (ev) => { ev.stopPropagation(); exitMenu(ev.currentTarget, x); } }, icon("dots")));
     row.append(card);
   }
   row.append(h("button", { class: "card exit-card add-card", type: "button", onclick: () => openExit(null) },
-    h("span", { class: "thumb" }, icon("plus")), h("span", {}, "گشایش گذرگاه")));
+    h("span", { class: "thumb" }, icon("plus")), h("span", {}, i18n("گشایش گذرگاه","Add exit"))));
   return row;
 }
 
@@ -435,7 +490,7 @@ function viewBox() {
 function mapCard() {
   const { pts, home } = mapPoints();
   const vb = viewBox();
-  const svg = s("svg", { class: "map-svg", viewBox: vb.join(" "), role: "group", "aria-label": "نقشه‌ی کشورهایی که خروجی‌ها از آن‌ها بیرون می‌روند", preserveAspectRatio: "xMidYMid meet" });
+  const svg = s("svg", { class: "map-svg", viewBox: vb.join(" "), role: "group", "aria-label": i18n("نقشه‌ی کشورهایی که خروجی‌ها از آن‌ها بیرون می‌روند","Exit locations by country"), preserveAspectRatio: "xMidYMid meet" });
   svg.append(
     s("defs", {},
       s("path", {id:"coast", d:WORLD.land, "fill-rule":"evenodd"}),
@@ -468,14 +523,14 @@ function mapCard() {
     const g = s("g", { class: "marker home", transform: `translate(${home.x} ${home.y}) scale(${scale})` },
       s("circle", { class: "ring", r: 17 }), s("circle", { class: "disc", r: 14 }),
       s("path", {d:"M-8 8V-8H8V8H4V1Q4-3 0-5Q-4-3-4 1V8Z",fill:"#ffe3a2"}));
-    g.append(s("title", {}, "این سرور، " + country(home.cc)));
+    g.append(s("title", {}, i18n("این سرور، ","This server, ") + country(home.cc)));
     svg.append(g);
   }
   for (const p of pts) {
     const n = usersOf(p.x.id).length;
     const l = liveExit(p.x.id);
     const sel = ui.selected === p.x.id;
-    const label = [p.x.name,country(p.cc),l.up ? l.trace.ip : "قطع",fa(n)+" سرویس"].join("، ");
+    const label = [p.x.name,country(p.cc),l.up ? l.trace.ip : i18n("قطع","Offline"),fa(n)+i18n(" سرویس"," services")].join(i18n("، ",", "));
     const logo=gatewayLogo(p.x.kind);
     for(const [key,val] of Object.entries({x:-11,y:-11,width:22,height:22})) logo.setAttribute(key,val);
     const g = s("g", {
@@ -500,17 +555,17 @@ function mapCard() {
 
   return h("section", { class: "card map-card", "aria-labelledby": "map-title" },
     h("div", { class: "card-head" },
-      h("h2", { class: "card-title", id: "map-title" }, "نقشه‌ی گذرگاه‌ها"),
+      h("h2", { class: "card-title", id: "map-title" }, i18n("نقشه‌ی گذرگاه‌ها","Exit map")),
       h("div", {class:"map-tools"},
-        h("button", { class: "round", type: "button", "aria-label": "بزرگ‌نمایی", onclick: () => zoom(1.6) }, icon("plus")),
-        h("button", { class: "round", type: "button", "aria-label": "کوچک‌نمایی", onclick: () => zoom(1 / 1.6) }, icon("minus")),
-        h("button", { class: "round", type: "button", "aria-label": "اندازه‌ی اول", title: "اندازه‌ی اول", onclick: () => { ui.zoom = 1; ui.cx = 500; ui.cy = 197; render(true); } }, icon("expand")))),
+        h("button", { class: "round", type: "button", "aria-label": i18n("بزرگ‌نمایی","Zoom in"), onclick: () => zoom(1.6) }, icon("plus")),
+        h("button", { class: "round", type: "button", "aria-label": i18n("کوچک‌نمایی","Zoom out"), onclick: () => zoom(1 / 1.6) }, icon("minus")),
+        h("button", { class: "round", type: "button", "aria-label": i18n("اندازه‌ی اول","Reset zoom"), title: i18n("اندازه‌ی اول","Reset zoom"), onclick: () => { ui.zoom = 1; ui.cx = 500; ui.cy = 197; render(true); } }, icon("expand")))),
     wrap,
     h("div", { class: "map-legend" },
-      h("span", {}, h("i", { class: "home" }), "سرور"),
-      h("span", {}, h("i"), "گذرگاه"),
-      h("span", {}, h("i",{class:"down"}), "قطع"),
-      h("span", {}, "برای دیدن IP و سرویس‌ها، نشان گذرگاه را انتخاب کنید.")));
+      h("span", {}, h("i", { class: "home" }), i18n("سرور","Server")),
+      h("span", {}, h("i"), i18n("گذرگاه","Exit")),
+      h("span", {}, h("i",{class:"down"}), i18n("قطع","Offline")),
+      h("span", {}, i18n("برای دیدن IP و سرویس‌ها، نشان گذرگاه را انتخاب کنید.","Select a marker to see its IP and services."))));
 }
 
 function zoom(f) {
@@ -563,12 +618,12 @@ function placePop() {
   const pop = h("div", { class: "pop", role: "dialog", "aria-label": x.name },
     h("div", { class: "pop-head" }, gatewayLogo(x.kind),
       h("div", { style: "flex:1;min-width:0" }, h("b", {}, x.name), h("small", {}, kindLine(x))),
-      h("button", { class: "round small", type: "button", "aria-label": "بستن", onclick: () => { ui.selected = null; render(true); } }, icon("close"))),
+      h("button", { class: "round small", type: "button", "aria-label": i18n("بستن","Close"), onclick: () => { ui.selected = null; render(true); } }, icon("close"))),
     h("hr", { class: "pop-rule" }),
-    h("div", { class: "pop-row" }, h("span", {}, country(l.trace.country)), l.up ? measuredIP(id) : "قطع"),
-    l.up && h("div", { class: "pop-row" }, h("span", { class: "muted" }, "پینگ تا کلادفلر"), ltr((l.trace.ms || 0) + " ms")),
-    h("div", { class: "pop-row" }, h("span", { class: "muted" }, fa(users.length)+" سرویس"),
-      h("span", {}, users.length ? users.map((u) => u.name).join("، ") : "هیچ‌کدام")));
+    h("div", { class: "pop-row" }, h("span", {}, country(l.trace.country)), l.up ? measuredIP(id) : i18n("قطع","Offline")),
+    l.up && h("div", { class: "pop-row" }, h("span", { class: "muted" }, i18n("پینگ تا کلادفلر","Latency to Cloudflare")), ltr((l.trace.ms || 0) + " ms")),
+    h("div", { class: "pop-row" }, h("span", { class: "muted" }, fa(users.length)+i18n(" سرویس"," services")),
+      h("span", {}, users.length ? users.map((u) => u.name).join(i18n("، ",", ")) : i18n("هیچ‌کدام","None"))));
   pop.classList.add("below");
   wrap.parentElement.append(pop);
 }
@@ -611,11 +666,11 @@ function gaugeCard() {
   dial.append(
     s("path",{d:"M-55 19V0A55 55 0 0 1 55 0V19Z",fill:"#102f33",stroke:brass,"stroke-width":4}),
     s("path",{d:"M-49 11V0A49 49 0 0 1 49 0V11",fill:"none",stroke:"#a97c41"}));
-  const word = !on.length ? "سرویسی روشن نیست" : `${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`;
-  return h("section", { class: "card gauge-card", "aria-label": "وضعیت دسترسی" },
-    h("h2", { class: "card-title" }, "وضعیت دسترسی"),
+  const word = !on.length ? i18n("سرویسی روشن نیست","No services enabled") : i18n(`${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`,`${fa(ok)} of ${fa(on.length)} services available`);
+  return h("section", { class: "card gauge-card", "aria-label": i18n("وضعیت دسترسی","Availability") },
+    h("h2", { class: "card-title" }, i18n("وضعیت دسترسی","Availability")),
     h("div", { class: "gauge" }, svg,
-      h("div", { class: "gauge-num" }, ltr(on.length ? fa(Math.round(f*100))+"٪" : "—"))),
+      h("div", { class: "gauge-num" }, ltr(on.length ? fa(Math.round(f*100))+i18n("٪","%") : "—"))),
     h("p", {class:"dial-caption"},word));
 }
 
@@ -624,20 +679,20 @@ function serviceStatus(sv) {
 }
 
 function serviceList(services) {
-  const list = h("ul", { class: "svc-list", "aria-label":"فهرست سرویس‌ها" });
+  const list = h("ul", { class: "svc-list", "aria-label":i18n("فهرست سرویس‌ها","Service list") });
   for (const sv of [...services].sort((a, b) => b.enabled - a.enabled)) {
     const live = liveSvc(sv.id);
     const ex = exitOf(live.exit);
     const lx = live.exit ? liveExit(live.exit) : null;
     const st = sv.enabled ? live.state || "error" : "";
-    const sub = !sv.enabled ? "خاموش" : !ex ? "خروجی ندارد" : (sv.pin ? "ثابت روی " : "از ") + ex.name;
+    const sub = !sv.enabled ? i18n("خاموش","Off") : !ex ? i18n("خروجی ندارد","No exit") : (sv.pin ? i18n("ثابت روی ","Pinned to ") : i18n("از ","Via ")) + ex.name;
     const cc = sv.enabled && ex && lx?.trace?.country;
-    const status = sv.enabled ? stateWord(sv.id, st) || "در حال بررسی" : "خاموش";
+    const status = sv.enabled ? stateWord(sv.id, st) || i18n("در حال بررسی","Checking") : i18n("خاموش","Off");
     const badge = serviceLogo(sv);
     const button = h("button", {
       class: "svc-row" + (sv.enabled ? "" : " off"), "data-service-id":sv.id, type: "button", onclick: () => openService(sv.id),
       "data-status":serviceStatus(sv),
-      "aria-label": [sv.name, status, sv.enabled && sub, cc && country(cc), "مدیریت سرویس"].filter(Boolean).join("، "),
+      "aria-label": [sv.name, status, sv.enabled && sub, cc && country(cc), i18n("مدیریت سرویس","Manage service")].filter(Boolean).join(i18n("، ",", ")),
     });
     button.append(badge,
       h("span", {}, h("b", {}, ltr(sv.name)), h("small", {}, sub)),
@@ -654,12 +709,12 @@ function servicesCard() {
   const ok = on.filter(x => liveSvc(x.id).state === "ok").length;
   return h("section", { class: "dark-card svc-preview", "aria-labelledby": "svc-title" },
     h("div", { class: "card-head" },
-      h("h2", { class: "card-title", id: "svc-title" }, "سرویس‌ها"),
+      h("h2", { class: "card-title", id: "svc-title" }, i18n("سرویس‌ها","Services")),
       ltr(ok + "/" + on.length, "count"),
-      h("a", {href:"#services"}, "مشاهده همه ←")),
+      h("a", {href:"#services"}, i18n("مشاهده همه ←","View all \u2192"))),
     serviceList(S.services),
     h("button", { class: "svc-add", type: "button", onclick: () => openService(null) },
-      icon("plus"), "افزودن سرویس"));
+      icon("plus"), i18n("افزودن سرویس","Add service")));
 }
 
 function serviceMode(sv) {
@@ -673,38 +728,38 @@ function serviceEntry(sv, query) {
   const status = serviceStatus(sv);
   const domains = sv.domains || [];
   const domain = domains.find(d => d.toLowerCase().includes(query)) || domains[0] || "";
-  const mode = {priority:"اولویت‌دار", pin:"ثابت", auto:"خودکار"}[serviceMode(sv)];
+  const mode = {priority:i18n("اولویت‌دار","Priority"), pin:i18n("ثابت","Pinned"), auto:i18n("خودکار","Automatic")}[serviceMode(sv)];
   const order = sv.priority || [];
   const name = id => exitOf(id)?.name || id;
   const active = status === "ok";
-  const label = active ? "در دسترس" : !sv.enabled ? "خاموش" : stateWord(sv.id,live.state) || "در حال بررسی";
+  const label = active ? i18n("در دسترس","Available") : !sv.enabled ? i18n("خاموش","Off") : stateWord(sv.id,live.state) || i18n("در حال بررسی","Checking");
   const manage = {type:"button","data-service-id":sv.id,onclick:()=>openService(sv.id)};
   return h("li",{class:"service-entry","data-status":status},
-    h("button",{...manage,class:"service-identity","data-action":"edit","aria-label":"مدیریت "+sv.name},
+    h("button",{...manage,class:"service-identity","data-action":"edit","aria-label":i18n("مدیریت ","Manage ")+sv.name},
       serviceLogo(sv),
       h("span",{},h("b",{dir:"auto"},sv.name),
-        h("small",{},ltr(domain),domains.length>1?h("em",{title:fa(domains.length)+" دامنه"}, "+"+fa(domains.length-1)):null))),
+        h("small",{},ltr(domain),domains.length>1?h("em",{title:fa(domains.length)+i18n(" دامنه"," domains")}, "+"+fa(domains.length-1)):null))),
     h("div",{class:"service-path"},
-      h("div",{},h("bdi",{},exit ? exit.name : sv.enabled ? "بدون گذرگاه" : "مسیر خاموش"),
-        h("small",{},exit && trace?.country ? country(trace.country) : sv.enabled ? "کشور نامشخص" : "آزمون غیرفعال"),
+      h("div",{},h("bdi",{},exit ? exit.name : sv.enabled ? i18n("بدون گذرگاه","No exit") : i18n("مسیر خاموش","Routing off")),
+        h("small",{},exit && trace?.country ? country(trace.country) : sv.enabled ? i18n("کشور نامشخص","Unknown region") : i18n("آزمون غیرفعال","Tests disabled")),
         active ? measuredIP(live.exit) : null),
       h("span",{class:"road-line","aria-hidden":"true"}),
       h("span",{class:"service-health"},label)),
     h("button",{type:"button",class:"service-choice","data-service-id":sv.id,"data-action":"order",
-      "aria-label":"تنظیم اولویت "+sv.name,title:order.length ? order.map(name).join(" ← ") : "تنظیم اولویت‌ها",
+      "aria-label":i18n("تنظیم اولویت ","Set priorities for ")+sv.name,title:order.length ? order.map(name).join(" ← ") : i18n("تنظیم اولویت‌ها","Set priorities"),
       onclick:()=>openPriority(sv)},
       h("span",{},icon(sv.pin ? "pin" : "spark"),mode),
       order.length ? h("small",{},order.slice(0,2).map((id,i)=>
-        h("bdi",{class:active && live.exit===id?"selected":""},fa(i+1)+"‌· "+name(id))),
+        h("bdi",{class:active && live.exit===id?"selected":""},fa(i+1)+" · "+name(id))),
         order.length>2 ? " +"+fa(order.length-2) : null) :
-        h("small",{},sv.pin ? name(sv.pin) : "تنظیم اولویت‌ها")),
+        h("small",{},sv.pin ? name(sv.pin) : i18n("تنظیم اولویت‌ها","Set priorities"))),
     h("div",{class:"service-actions"},
-      h("button",{...manage,class:"pill","data-action":"settings","aria-label":"ویرایش "+sv.name},"ویرایش"),
+      h("button",{...manage,class:"pill","data-action":"settings","aria-label":i18n("ویرایش ","Edit ")+sv.name},i18n("ویرایش","Edit")),
       h("label",{class:"switch"},h("input",{type:"checkbox",checked:sv.enabled,"data-service-id":sv.id,
-        "data-action":"toggle","aria-label":"فعال بودن "+sv.name,
+        "data-action":"toggle","aria-label":i18n("فعال بودن ","Enable ")+sv.name,
         onchange:async ev=>{
           const input=ev.currentTarget;
-          if (!input.checked && !confirm("مسیر اختصاصی «"+sv.name+"» خاموش شود؟ ترافیک آن تابع سایر قوانین خواهد شد.")) {
+          if (!input.checked && !confirm(i18n("مسیر اختصاصی «","Disable routing for \u201c")+sv.name+i18n("» خاموش شود؟ ترافیک آن تابع سایر قوانین خواهد شد.","\u201d? Other rules will apply to its traffic."))) {
             input.checked=true;
             return;
           }
@@ -721,8 +776,8 @@ function serviceEntry(sv, query) {
 
 function viewServices() {
   const reset = () => { page.dataset.page="1"; refreshServices(page); };
-  const filters = h("div", {class:"service-filters", role:"group", "aria-label":"وضعیت سرویس"});
-  for (const [key,label] of [["all","همه"],["ok","در دسترس"],["other","نیازمند بررسی"],["off","خاموش"]]) {
+  const filters = h("div", {class:"service-filters", role:"group", "aria-label":i18n("وضعیت سرویس","Service status")});
+  for (const [key,label] of [["all",i18n("همه","All")],["ok",i18n("در دسترس","Available")],["other",i18n("نیازمند بررسی","Needs attention")],["off",i18n("خاموش","Off")]]) {
     const choice = h("button", {type:"button","data-filter":key,"aria-pressed":String(key === "all")},label,h("b"));
     choice.onclick = () => {
       for (const btn of filters.children) btn.setAttribute("aria-pressed",String(btn === choice));
@@ -739,19 +794,19 @@ function viewServices() {
     $(".service-count",page).focus({preventScroll:true});
   };
   const page = h("section", {class:"services-page","data-page":"1"},
-    head("مسیر سرویس‌ها", "مسیر هر سرویس را بررسی کنید و دامنه‌ها و اولویت خروجی‌ها را تغییر دهید.",
-      h("button", {class:"pill", type:"button", onclick:()=>openService(null)}, icon("plus"), "افزودن سرویس"),
-      h("button", {class:"pill", type:"button", onclick:()=>location.hash="#tests"}, "جدول دسترسی")),
+    head(i18n("مسیر سرویس‌ها","Service routes"), i18n("مسیر هر سرویس را بررسی کنید و دامنه‌ها و اولویت خروجی‌ها را تغییر دهید.","Check each service, edit domains and set exit priorities."),
+      h("button", {class:"pill", type:"button", onclick:()=>openService(null)}, icon("plus"), i18n("افزودن سرویس","Add service")),
+      h("button", {class:"pill", type:"button", onclick:()=>location.hash="#tests"}, i18n("جدول دسترسی","Access table"))),
     h("section",{class:"service-register card"},
       h("div",{class:"service-tools field"},
-        h("input",{type:"search", placeholder:"جست‌وجوی نام، دامنه یا خروجی…", "aria-label":"جست‌وجوی سرویس",oninput:reset}),
-        select("mode","نوع مسیر",{all:"همهٔ مسیرها",priority:"اولویت‌دار",pin:"ثابت",auto:"خودکار"}),
-        select("sort","مرتب‌سازی",{enabled:"روشن‌ها در ابتدا",name:"به ترتیب نام",custom:"سفارشی‌ها در ابتدا",issues:"نیازمند بررسی در ابتدا"})),
+        h("input",{type:"search", placeholder:i18n("جست‌وجوی نام، دامنه یا خروجی…","Search name, domain or exit\u2026"), "aria-label":i18n("جست‌وجوی سرویس","Search services"),oninput:reset}),
+        select("mode",i18n("نوع مسیر","Route type"),{all:i18n("همهٔ مسیرها","All routes"),priority:i18n("اولویت‌دار","Priority"),pin:i18n("ثابت","Pinned"),auto:i18n("خودکار","Automatic")}),
+        select("sort",i18n("مرتب‌سازی","Sort by"),{enabled:i18n("روشن‌ها در ابتدا","Enabled first"),name:i18n("به ترتیب نام","Name"),custom:i18n("سفارشی‌ها در ابتدا","Custom first"),issues:i18n("نیازمند بررسی در ابتدا","Needs attention first")})),
       h("div",{class:"service-bar"},filters,h("span",{class:"service-count",role:"status",tabindex:"-1"})),
       h("div",{class:"service-results"}),
       h("div",{class:"service-pages"},
-        h("button",{class:"pill",type:"button",onclick:()=>turn(-1)},"قبلی"),
-        h("span",{}),h("button",{class:"pill",type:"button",onclick:()=>turn(1)},"بعدی"))));
+        h("button",{class:"pill",type:"button",onclick:()=>turn(-1)},i18n("قبلی","Previous")),
+        h("span",{}),h("button",{class:"pill",type:"button",onclick:()=>turn(1)},i18n("بعدی","Next")))));
   refreshServices(page);
   return page;
 }
@@ -773,7 +828,7 @@ function refreshServices(page = $(".services-page")) {
   const matches = filter === "all" ? found : found.filter(sv => serviceStatus(sv) === filter);
   const weight = sv => sort==="custom" ? Number(!!sv.custom) : sort==="issues" ?
     ({other:2,ok:1,off:0})[serviceStatus(sv)] : Number(sv.enabled);
-  matches.sort((a,b)=>sort==="name" ? a.name.localeCompare(b.name,"fa") : weight(b)-weight(a));
+  matches.sort((a,b)=>sort==="name" ? a.name.localeCompare(b.name,LOCALE) : weight(b)-weight(a));
   const size=10, pages=Math.max(1,Math.ceil(matches.length/size));
   const current=Math.max(1,Math.min(pages,Number(page.dataset.page)));
   page.dataset.page=String(current);
@@ -782,9 +837,9 @@ function refreshServices(page = $(".services-page")) {
   pager.hidden=pages===1;
   pager.firstElementChild.disabled=current===1;
   pager.lastElementChild.disabled=current===pages;
-  $("span",pager).textContent=`صفحهٔ ${fa(current)} از ${fa(pages)}`;
+  $("span",pager).textContent=i18n(`صفحهٔ ${fa(current)} از ${fa(pages)}`,`Page ${fa(current)} of ${fa(pages)}`);
   $(".service-count",page).textContent=matches.length ?
-    `${fa(start+1)} تا ${fa(Math.min(start+size,matches.length))} از ${fa(matches.length)} سرویس` : "بدون نتیجه";
+    i18n(`${fa(start+1)} تا ${fa(Math.min(start+size,matches.length))} از ${fa(matches.length)} سرویس`,`${fa(start+1)}–${fa(Math.min(start+size,matches.length))} of ${fa(matches.length)} services`) : i18n("بدون نتیجه","No results");
   const visible = matches.slice(start,start+size);
   const results = $(".service-results",page);
   // Keep buttons, keyboard focus and dialog return targets stable during polling.
@@ -795,15 +850,15 @@ function refreshServices(page = $(".services-page")) {
   }), S.exits.map(x=>[x.id,x.name])]);
   if (results.rendered === signature) return;
   fill(results,matches.length ?
-    h("ul",{class:"service-ledger","aria-label":"مسیر سرویس‌ها"},
+    h("ul",{class:"service-ledger","aria-label":i18n("مسیر سرویس‌ها","Service routes")},
       visible.map(sv=>serviceEntry(sv,query))) :
-    h("div",{class:"empty"},h("p",{},"سرویسی با این مشخصات پیدا نشد."),
+    h("div",{class:"empty"},h("p",{},i18n("سرویسی با این مشخصات پیدا نشد.","No matching services.")),
       h("button",{type:"button",class:"pill",onclick:()=>{
         $("input",page).value="";
         $("[data-sort=mode]",page).value="all";
         $("[data-filter=all]",page).click();
         $("input",page).focus();
-      }},"پاک کردن فیلترها")));
+      }},i18n("پاک کردن فیلترها","Clear filters"))));
   results.rendered = signature;
 }
 
@@ -811,25 +866,25 @@ function refreshServices(page = $(".services-page")) {
 // a new one (sv = null).
 function serviceEditor(sv) {
   const priority = [];
-  const orderLabel = h("summary", {}, "اولویت خروجی‌ها · خودکار");
+  const orderLabel = h("summary", {}, i18n("اولویت خروجی‌ها · خودکار","Exit priority \u00b7 Automatic"));
   const f = h("form", { class: "svc-edit" },
-    h("label", { class: "field" }, h("span", {}, "اسم"), h("input", { name: "name", required: true, maxlength: 40, value: sv ? sv.name : "", dir: "auto" })),
-    h("label", { class: "field" }, h("span", {}, "دامنه‌ها (هر خط یکی؛ زیردامنه‌ها خودشان حساب می‌شوند)"),
+    h("label", { class: "field" }, h("span", {}, i18n("اسم","Name")), h("input", { name: "name", required: true, maxlength: 40, value: sv ? sv.name : "", dir: "auto" })),
+    h("label", { class: "field" }, h("span", {}, i18n("دامنه‌ها (هر خط یکی؛ زیردامنه‌ها خودشان حساب می‌شوند)","Domains, one per line. Subdomains are included.")),
       h("textarea", { name: "domains", rows: sv ? 5 : 4, dir: "ltr", spellcheck: "false", required: true, placeholder: "example.com\ncdn.example.net" })),
     !sv ? h("details", {class:"new-order"}, orderLabel,
-      h("p", {class:"muted"}, "به ترتیب انتخاب کنید. اگر فهرست خالی باشد، همهٔ خروجی‌های روشن مجازند. در غیر این صورت فقط مسیرهای انتخاب‌شده آزمایش و استفاده می‌شوند."),
+      h("p", {class:"muted"}, i18n("به ترتیب انتخاب کنید. اگر فهرست خالی باشد، همهٔ خروجی‌های روشن مجازند. در غیر این صورت فقط مسیرهای انتخاب‌شده آزمایش و استفاده می‌شوند.","Choose in priority order. An empty list allows all enabled exits. Otherwise only listed exits are tested and used.")),
       orderEditor({}, priority, () => {
-        orderLabel.textContent = "اولویت خروجی‌ها · " + (priority.length ? fa(priority.length) + " انتخاب" : "خودکار");
+        orderLabel.textContent = i18n("اولویت خروجی‌ها · ","Exit priority \u00b7 ") + (priority.length ? fa(priority.length) + i18n(" انتخاب"," selected") : i18n("خودکار","Automatic"));
       })) : null,
     h("p", { class: "form-error", role: "alert" }),
     h("div", { class: "actions" },
-      h("button", { class: "pill dark", type: "submit" }, sv ? "ذخیره" : "افزودن سرویس"),
+      h("button", { class: "pill dark", type: "submit" }, sv ? i18n("ذخیره","Save") : i18n("افزودن سرویس","Add service")),
       sv && sv.custom ? h("button", { class: "pill ghost danger", type: "button", onclick: () => {
-        if (!confirm("سرویس «" + sv.name + "» حذف شود؟")) return;
-        act(null, () => api("DELETE", "services/" + sv.id), "حذف شد").then(() => $("#service-dialog").close());
-      } }, "حذف سرویس") : null));
+        if (!confirm(i18n("سرویس «","Delete service \u201c") + sv.name + i18n("» حذف شود؟","\u201d?"))) return;
+        act(null, () => api("DELETE", "services/" + sv.id), i18n("حذف شد","Deleted")).then(() => $("#service-dialog").close());
+      } }, i18n("حذف سرویس","Delete service")) : null));
   f.domains.value = sv ? sv.domains.join("\n") : "";
-  if(sv?.id==="gemini")f.domains.after(netButton("افزودن دامنه‌های عمومی گوگل",()=>{
+  if(sv?.id==="gemini")f.domains.after(netButton(i18n("افزودن دامنه‌های عمومی گوگل","Add common Google domains"),()=>{
     f.domains.value=[...new Set([...f.domains.value.split("\n"),"google.com","googleapis.com","gstatic.com","googleusercontent.com"])].join("\n");
   }));
   f.addEventListener("submit", async (ev) => {
@@ -842,7 +897,7 @@ function serviceEditor(sv) {
     btn.disabled = true;
     try {
       const r = sv ? await api("PUT", "services/" + sv.id, body) : await api("POST", "services", body);
-      toast(sv ? "ذخیره شد" : "اضافه شد؛ تستش شروع شد");
+      toast(sv ? i18n("ذخیره شد","Saved") : i18n("اضافه شد؛ تستش شروع شد","Added. Testing now."));
       await refresh(true);
       poll();
       openService(sv ? sv.id : r.id);
@@ -859,8 +914,8 @@ function openService(id) {
   const d = $("#service-dialog");
   if (id === null) {
     fill(body,
-      h("div", { class: "sheet-head" }, h("h2", { id: "service-dialog-title" }, "سرویس تازه"),
-        h("button", { class: "round small", type: "button", "data-close": "", "aria-label": "بستن" }, icon("close"))),
+      h("div", { class: "sheet-head" }, h("h2", { id: "service-dialog-title" }, i18n("سرویس تازه","New service")),
+        h("button", { class: "round small", type: "button", "data-close": "", "aria-label": i18n("بستن","Close") }, icon("close"))),
       serviceEditor(null));
     if (!d.open) d.showModal();
     $("[name=name]", body).focus();
@@ -869,35 +924,35 @@ function openService(id) {
   const sv = S.services.find((x) => x.id === id);
   if (!sv) return;
   const live = liveSvc(id);
-  const choose = (pin) => act(null, () => api("PUT", "services/" + id, { pin }), pin ? sv.name + " روی " + exitOf(pin).name + " ثابت شد" : sv.name + ": انتخاب خودکار")
+  const choose = (pin) => act(null, () => api("PUT", "services/" + id, { pin }), pin ? sv.name + i18n(" روی "," pinned to ") + exitOf(pin).name + i18n(" ثابت شد","") : sv.name + i18n(": انتخاب خودکار",": Automatic"))
     .then(() => openService(id));
-  const choices = h("div", { class: "choice", role: "group", "aria-label": "خروجی " + sv.name },
+  const choices = h("div", { class: "choice", role: "group", "aria-label": i18n("خروجی ","Exit ") + sv.name },
     h("button", { type: "button", "aria-pressed": sv.pin || sv.priority?.length ? "false" : "true", onclick: () => choose("") },
       h("span", { class: "thumb" }, icon("spark")),
-      h("span", {}, h("b", {}, "خودکار"), h("small", {}, "اولین خروجی باز، با اولویت همان کشور")),
-      !sv.pin && !sv.priority?.length && live.exit ? h("span", { class: "chip" }, "الان " + (exitOf(live.exit) || {}).name) : h("span")),
+      h("span", {}, h("b", {}, i18n("خودکار","Automatic")), h("small", {}, i18n("اولین خروجی باز، با اولویت همان کشور","First available exit, preferring the same country"))),
+      !sv.pin && !sv.priority?.length && live.exit ? h("span", { class: "chip" }, i18n("الان ","Now ") + (exitOf(live.exit) || {}).name) : h("span")),
     S.exits.filter((x) => x.enabled).map((x) => {
       const r = (liveExit(x.id).results || {})[id];
       return h("button", { type: "button", "aria-pressed": sv.pin === x.id ? "true" : "false", onclick: () => choose(x.id) },
         thumb(x.kind),
-        h("span", {}, h("b", {}, x.name), h("small", {}, r ? stateWord(id, r.state) + (r.detail ? "، " + r.detail : "") : "تست نشده")),
+        h("span", {}, h("b", {}, x.name), h("small", {}, r ? stateWord(id, r.state) + (r.detail ? i18n("، ",", ") + r.detail : "") : i18n("تست نشده","Not tested"))),
         h("i", { class: "dot " + (r ? r.state : "") }));
     }));
   const tog = h("label", { class: "switch" },
-    h("input", { type: "checkbox", checked: sv.enabled, "aria-label": sv.name + " روشن باشد",
+    h("input", { type: "checkbox", checked: sv.enabled, "aria-label": sv.name + i18n(" روشن باشد"," enabled"),
       onchange: (ev) => act(null, () => api("PUT", "services/" + id, { enabled: ev.target.checked })).then(() => openService(id)) }), h("i"));
   fill(body,
     h("div", { class: "sheet-head" }, h("h2", { id: "service-dialog-title" }, ltr(sv.name)),
-      h("button", { class: "round small", type: "button", "data-close": "", "aria-label": "بستن" }, icon("close"))),
-    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, "تست و مسیر این سرویس"),
-      h("small", {}, "خاموش که باشد، ترافیکش مثل بقیه‌ی ترافیک می‌رود و تست نمی‌شود.")), tog),
-    sv.id === "youtube" ? h("p", { class: "hint" }, "تست YouTube این است که آیا Premium (تنها راه مطمئن بی‌تبلیغ شدن) از کشور آن خروجی فروخته می‌شود. «بدون Premium» یعنی خود یوتیوب کار می‌کند ولی Premium آنجا نیست.") : null,
-    sv.id === "instagram" ? h("p", { class: "hint" }, "فقط باز شدن اینستاگرام تست می‌شود. موزیک اینستاگرام به کشوری بستگی دارد که اینستاگرام شما را در آن می‌بیند؛ بدون ورود به حساب نمی‌شود دقیق تستش کرد.") : null,
+      h("button", { class: "round small", type: "button", "data-close": "", "aria-label": i18n("بستن","Close") }, icon("close"))),
+    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("تست و مسیر این سرویس","Test and route this service")),
+      h("small", {}, i18n("خاموش که باشد، ترافیکش مثل بقیه‌ی ترافیک می‌رود و تست نمی‌شود.","When disabled, this service skips testing and follows the usual traffic rules."))), tog),
+    sv.id === "youtube" ? h("p", { class: "hint" }, i18n("تست YouTube این است که آیا Premium (تنها راه مطمئن بی‌تبلیغ شدن) از کشور آن خروجی فروخته می‌شود. «بدون Premium» یعنی خود یوتیوب کار می‌کند ولی Premium آنجا نیست.","The YouTube test checks whether Premium is sold in the exit country. No Premium means YouTube works but Premium is unavailable.")) : null,
+    sv.id === "instagram" ? h("p", { class: "hint" }, i18n("فقط باز شدن اینستاگرام تست می‌شود. موزیک اینستاگرام به کشوری بستگی دارد که اینستاگرام شما را در آن می‌بیند؛ بدون ورود به حساب نمی‌شود دقیق تستش کرد.","Only Instagram access is tested. Music availability depends on the country Instagram detects and requires a signed-in account to verify.")) : null,
     sv.enabled ? h("div", { class: "field" }, h("button", {type:"button", class:"pill dark", onclick:()=>openPriority(sv)},
-      sv.priority?.length ? "ویرایش اولویت‌ها (" + fa(sv.priority.length) + ")" : "تنظیم اولویت خروجی‌ها"),
-      h("span", {}, sv.priority?.length ? "انتخاب مسیر ثابت یا خودکار، فهرست اولویت را پاک می‌کند." : "از کدام خروجی برود"), choices) : null,
+      sv.priority?.length ? i18n("ویرایش اولویت‌ها (","Edit priorities (") + fa(sv.priority.length) + ")" : i18n("تنظیم اولویت خروجی‌ها","Set exit priorities")),
+      h("span", {}, sv.priority?.length ? i18n("انتخاب مسیر ثابت یا خودکار، فهرست اولویت را پاک می‌کند.","Choosing a pinned or automatic route clears the priority list.") : i18n("از کدام خروجی برود","Choose an exit")), choices) : null,
     inspectBox(sv),
-    h("h3", { class: "card-title", style: "margin-top:.4rem" }, "اسم و دامنه‌ها"),
+    h("h3", { class: "card-title", style: "margin-top:.4rem" }, i18n("اسم و دامنه‌ها","Name and domains")),
     serviceEditor(sv));
   if (!d.open) d.showModal();
 }
@@ -913,13 +968,13 @@ function exitMenu(btn, x) {
   const i = S.exits.findIndex((e) => e.id === x.id);
   const item = (label, fn, cls) => h("button", { type: "button", role: "menuitem", class: cls || "", onclick: () => { closeMenu(); fn(); } }, label);
   fill(m,
-    x.kind === "warp" && x.enabled ? item("گرفتن IP تازه", () => act(null, () => api("POST", "exits/" + x.id + "/rotate"), x.name + ": IP تازه گرفته شد")) : null,
-    item("ویرایش", () => openExit(x)),
-    item(x.enabled ? "خاموش کردن" : "روشن کردن", () => act(null, () => api("PUT", "exits/" + x.id, { enabled: !x.enabled }))),
-    i > 0 ? item("اولویت بالاتر", () => act(null, () => api("POST", "exits/" + x.id + "/move", { dir: -1 }))) : null,
-    i < S.exits.length - 1 ? item("اولویت پایین‌تر", () => act(null, () => api("POST", "exits/" + x.id + "/move", { dir: 1 }))) : null,
+    x.kind === "warp" && x.enabled ? item(i18n("گرفتن IP تازه","Get a new IP"), () => act(null, () => api("POST", "exits/" + x.id + "/rotate"), x.name + i18n(": IP تازه گرفته شد",": IP renewed"))) : null,
+    item(i18n("ویرایش","Edit"), () => openExit(x)),
+    item(x.enabled ? i18n("خاموش کردن","Turn off") : i18n("روشن کردن","Turn on"), () => act(null, () => api("PUT", "exits/" + x.id, { enabled: !x.enabled }))),
+    i > 0 ? item(i18n("اولویت بالاتر","Move up"), () => act(null, () => api("POST", "exits/" + x.id + "/move", { dir: -1 }))) : null,
+    i < S.exits.length - 1 ? item(i18n("اولویت پایین‌تر","Move down"), () => act(null, () => api("POST", "exits/" + x.id + "/move", { dir: 1 }))) : null,
     h("hr"),
-    item("حذف", () => { if (confirm("خروجی «" + x.name + "» حذف شود؟")) act(null, () => api("DELETE", "exits/" + x.id), "حذف شد"); }, "danger"));
+    item(i18n("حذف","Delete"), () => { if (confirm(i18n("خروجی «","Delete exit \u201c") + x.name + i18n("» حذف شود؟","\u201d?"))) act(null, () => api("DELETE", "exits/" + x.id), i18n("حذف شد","Deleted")); }, "danger"));
   m.hidden = false;
   const r = btn.getBoundingClientRect();
   const mw = m.offsetWidth, mh = m.offsetHeight;
@@ -949,19 +1004,19 @@ function openPriority(sv) {
       await refresh(true);
       const current = liveSvc(sv.id).exit;
       const rank = order.indexOf(current);
-      toast(!order.length ? "انتخاب خودکار فعال شد" : rank < 0 ?
-        "اولویت‌ها ذخیره شد؛ هنوز مسیر سالمی پیدا نشده است" :
-        "مسیر فعال: " + exitOf(current).name + " · اولویت " + fa(rank + 1));
+      toast(!order.length ? i18n("انتخاب خودکار فعال شد","Automatic routing enabled") : rank < 0 ?
+        i18n("اولویت‌ها ذخیره شد؛ هنوز مسیر سالمی پیدا نشده است","Priorities saved. No healthy route yet.") :
+        i18n("مسیر فعال: ","Active route: ") + exitOf(current).name + i18n(" · اولویت "," \u00b7 Priority ") + fa(rank + 1));
     } catch (e) { error.textContent = e.message; }
     finally { save.disabled = false; }
   }});
   const list = orderEditor(sv, order, () => {
-    save.textContent = order.length ? "ذخیرهٔ اولویت‌ها (" + fa(order.length) + ")" : "بازگشت به حالت خودکار";
+    save.textContent = order.length ? i18n("ذخیرهٔ اولویت‌ها (","Save priorities (") + fa(order.length) + ")" : i18n("بازگشت به حالت خودکار","Return to automatic");
   });
-  fill(body, h("div",{class:"sheet-head"},h("h2",{id:"service-dialog-title"},"اولویت مسیر · ",ltr(sv.name)),
-    h("button",{class:"round small",type:"button","data-close":"","aria-label":"بستن"},icon("close"))),
-    h("p",{class:"hint"},"خروجی‌ها را به ترتیب انتخاب کنید. با فلش‌ها ترتیب را عوض کنید و برای حذف، دوباره روی نام بزنید."),
-    h("p",{class:"hint"},"با تغییر اولویت، اتصال‌های باز این سرویس بسته می‌شوند. اتصال بعدی از اولین خروجی سالم می‌گذرد. اگر همه قطع باشند، اتصال مسدود می‌شود."),
+  fill(body, h("div",{class:"sheet-head"},h("h2",{id:"service-dialog-title"},i18n("اولویت مسیر · ","Route priority \u00b7 "),ltr(sv.name)),
+    h("button",{class:"round small",type:"button","data-close":"","aria-label":i18n("بستن","Close")},icon("close"))),
+    h("p",{class:"hint"},i18n("خروجی‌ها را به ترتیب انتخاب کنید. با فلش‌ها ترتیب را عوض کنید و برای حذف، دوباره روی نام بزنید.","Choose exits in order. Use arrows to reorder or click a name again to remove it.")),
+    h("p",{class:"hint"},i18n("با تغییر اولویت، اتصال‌های باز این سرویس بسته می‌شوند. اتصال بعدی از اولین خروجی سالم می‌گذرد. اگر همه قطع باشند، اتصال مسدود می‌شود.","Changing priorities closes this service\u2019s connections. New connections use the first healthy listed exit and are blocked if none are available.")),
     list, error, save);
   if (!dialog.open) dialog.showModal();
 }
@@ -973,8 +1028,8 @@ function orderEditor(sv, order, changed) {
     fill(list, all.map(x => {
       const i = order.indexOf(x.id), picked = i >= 0;
       const live = liveExit(x.id), result = live.results?.[sv.id];
-      const status = !x.enabled ? "خاموش" : live.checking ? "در حال تست" : live.err ||
-        (result ? stateWord(sv.id, result.state) : "تست نشده");
+      const status = !x.enabled ? i18n("خاموش","Off") : live.checking ? i18n("در حال تست","Testing") : live.err ||
+        (result ? stateWord(sv.id, result.state) : i18n("تست نشده","Not tested"));
       function move(step) {
         [order[i], order[i+step]] = [order[i+step], order[i]];
         draw(x.id);
@@ -984,7 +1039,7 @@ function orderEditor(sv, order, changed) {
           onclick:()=>{ if (picked) order.splice(i,1); else order.push(x.id); draw(x.id); }},
           h("b", {}, picked ? fa(i+1) : "+"), h("span", {}, x.name, measuredIP(x.id), h("small", {}, status))),
         picked ? [-1,1].map(step => h("button", {type:"button", class:"round small",
-          "aria-label":x.name + (step < 0 ? "، اولویت بالاتر" : "، اولویت پایین‌تر"),
+          "aria-label":x.name + (step < 0 ? i18n("، اولویت بالاتر",", move up") : i18n("، اولویت پایین‌تر",", move down")),
           disabled:i+step < 0 || i+step >= order.length, onclick:()=>move(step)}, step < 0 ? "↑" : "↓")) : null);
     }));
     changed();
@@ -997,22 +1052,22 @@ function orderEditor(sv, order, changed) {
 const access = {query:"", filter:"all", page:1, compare:false};
 function viewTests() {
   const results = h("div",{class:"access-results"});
-  const search = h("input",{type:"search",value:access.query,placeholder:"جست‌وجوی نام یا دامنه…",
-    "aria-label":"جست‌وجوی سایت",oninput:ev=>{access.query=ev.target.value; access.page=1; drawAccess();}});
-  const filter = h("select",{"aria-label":"فیلتر مسیر",onchange:ev=>{access.filter=ev.target.value; access.page=1; drawAccess();}},
-    Object.entries({all:"همهٔ سایت‌ها",priority:"اولویت‌دار",pin:"ثابت",auto:"خودکار",down:"قطع"}).map(
+  const search = h("input",{type:"search",value:access.query,placeholder:i18n("جست‌وجوی نام یا دامنه…","Search name or domain\u2026"),
+    "aria-label":i18n("جست‌وجوی سایت","Search sites"),oninput:ev=>{access.query=ev.target.value; access.page=1; drawAccess();}});
+  const filter = h("select",{"aria-label":i18n("فیلتر مسیر","Filter routes"),onchange:ev=>{access.filter=ev.target.value; access.page=1; drawAccess();}},
+    Object.entries({all:i18n("همهٔ سایت‌ها","All sites"),priority:i18n("اولویت‌دار","Priority"),pin:i18n("ثابت","Pinned"),auto:i18n("خودکار","Automatic"),down:i18n("قطع","Offline")}).map(
       ([value,label])=>h("option",{value,selected:value===access.filter},label)));
   const compare = h("button",{class:"pill",type:"button","aria-pressed":String(access.compare),onclick:()=>{
     access.compare=!access.compare; access.page=1;
     compare.setAttribute("aria-pressed",String(access.compare));
-    compare.textContent=access.compare?"نمای فهرست":"مقایسهٔ خروجی‌ها";
+    compare.textContent=access.compare?i18n("نمای فهرست","List view"):i18n("مقایسهٔ خروجی‌ها","Compare exits");
     drawAccess();
-  }},access.compare?"نمای فهرست":"مقایسهٔ خروجی‌ها");
+  }},access.compare?i18n("نمای فهرست","List view"):i18n("مقایسهٔ خروجی‌ها","Compare exits"));
   drawAccess(results);
   return h("div",{class:"access-page"},
-    head("جدول دسترسی","مسیر فعال هر سایت را ببینید و خروجی‌های جایگزین را به ترتیب بچینید.",
-      h("button",{class:"pill",type:"button",onclick:()=>openService(null)},"افزودن سایت"),
-      h("button",{class:"pill",type:"button",onclick:()=>location.hash="#services"},"مدیریت سرویس‌ها")),
+    head(i18n("جدول دسترسی","Access table"),i18n("مسیر فعال هر سایت را ببینید و خروجی‌های جایگزین را به ترتیب بچینید.","Check each site\u2019s route and order its backup exits."),
+      h("button",{class:"pill",type:"button",onclick:()=>openService(null)},i18n("افزودن سایت","Add site")),
+      h("button",{class:"pill",type:"button",onclick:()=>location.hash="#services"},i18n("مدیریت سرویس‌ها","Manage services"))),
     h("section",{class:"card test-panel"},h("div",{class:"access-tools field"},search,filter,compare),results));
 }
 
@@ -1034,44 +1089,44 @@ function drawAccess(results = $(".access-results")) {
     $(".access-summary").focus({preventScroll:true});
   }
   const summary = h("div",{class:"access-summary",tabindex:"-1"},
-    h("b",{"aria-live":"polite"},fa(matches.length)+" سایت"),
-    pages>1 ? h("div",{},h("button",{class:"pill",type:"button",disabled:access.page===1,onclick:()=>change(-1)},"قبلی"),
-      h("span",{},fa(access.page)+" از "+fa(pages)),
-      h("button",{class:"pill",type:"button",disabled:access.page===pages,onclick:()=>change(1)},"بعدی")) : null);
-  if (!shown.length) return fill(results,summary,h("p",{class:"empty"},"سایتی پیدا نشد. فیلتر را تغییر دهید یا سایت جدید اضافه کنید."));
+    h("b",{"aria-live":"polite"},fa(matches.length)+i18n(" سایت"," sites")),
+    pages>1 ? h("div",{},h("button",{class:"pill",type:"button",disabled:access.page===1,onclick:()=>change(-1)},i18n("قبلی","Previous")),
+      h("span",{},fa(access.page)+i18n(" از "," of ")+fa(pages)),
+      h("button",{class:"pill",type:"button",disabled:access.page===pages,onclick:()=>change(1)},i18n("بعدی","Next"))) : null);
+  if (!shown.length) return fill(results,summary,h("p",{class:"empty"},i18n("سایتی پیدا نشد. فیلتر را تغییر دهید یا سایت جدید اضافه کنید.","No sites found. Change the filter or add a site.")));
   if (access.compare) return fill(results,summary,comparison(shown));
   fill(results,summary,shown.map(sv=>{
     const live=liveSvc(sv.id), active=exitOf(live.exit), order=sv.priority || [];
-    const label={auto:"خودکار",pin:"ثابت",priority:"اولویت‌دار"}[mode(sv)];
+    const label={auto:i18n("خودکار","Automatic"),pin:i18n("ثابت","Pinned"),priority:i18n("اولویت‌دار","Priority")}[mode(sv)];
     return h("article",{class:"access-row"},
       h("button",{class:"access-site",type:"button",onclick:()=>openService(sv.id)},
-        h("b",{dir:"auto"},sv.name),h("small",{},ltr(sv.domains[0]),sv.domains.length>1?" و "+fa(sv.domains.length-1)+" دامنهٔ دیگر":"")),
+        h("b",{dir:"auto"},sv.name),h("small",{},ltr(sv.domains[0]),sv.domains.length>1?i18n(" و "," and ")+fa(sv.domains.length-1)+i18n(" دامنهٔ دیگر"," more domains"):"")),
       h("div",{class:"access-live"},h("small",{},label),h("span",{},
-        h("i",{class:"dot "+(down(live)?"error":"ok")}),down(live)?"قطع":active?.name || "در حال بررسی"),
+        h("i",{class:"dot "+(down(live)?"error":"ok")}),down(live)?i18n("قطع","Offline"):active?.name || i18n("در حال بررسی","Checking")),
         down(live) ? null : measuredIP(live.exit)),
       h("div",{class:"access-order"},order.length ? order.slice(0,3).map((id,i)=>
         h("span",{class:live.exit===id?"current":""},h("b",{},fa(i+1)),exitOf(id)?.name || id)) :
-        h("small",{},sv.pin?"بدون جایگزین":"انتخاب بر اساس آزمون دسترسی"),
-        order.length>3?h("small",{},"و "+fa(order.length-3)+" خروجی دیگر"):null),
-      h("button",{class:"pill",type:"button","aria-label":"اولویت‌ها برای "+sv.name,
-        onclick:()=>openPriority(sv)},order.length?"ویرایش اولویت‌ها":"تنظیم اولویت"));
+        h("small",{},sv.pin?i18n("بدون جایگزین","No backup exit"):i18n("انتخاب بر اساس آزمون دسترسی","Based on availability tests")),
+        order.length>3?h("small",{},i18n("و ","and ")+fa(order.length-3)+i18n(" خروجی دیگر"," more exits")):null),
+      h("button",{class:"pill",type:"button","aria-label":i18n("اولویت‌ها برای ","Priorities for ")+sv.name,
+        onclick:()=>openPriority(sv)},order.length?i18n("ویرایش اولویت‌ها","Edit priorities"):i18n("تنظیم اولویت","Set priority")));
   }));
 }
 
 function comparison(services) {
   const t = h("table", { class: "matrix" });
-  const hr = h("tr", {}, h("th", { scope: "col" }, h("small", {}, "خروجی")));
+  const hr = h("tr", {}, h("th", { scope: "col" }, h("small", {}, i18n("خروجی","Exit"))));
   for (const sv of services) {
     const live = liveSvc(sv.id);
     const down = live.state === "down" || !live.exit;
     hr.append(h("th", { scope: "col" }, h("button", {class:"access-site",type:"button",onclick:()=>openPriority(sv)}, ltr(sv.name)),
-      h("small", { class: down ? "bad" : "" }, down ? "هیچ خروجی‌ای باز نیست" : (sv.pin ? "ثابت روی " : "از ") + (exitOf(live.exit) || {}).name)));
+      h("small", { class: down ? "bad" : "" }, down ? i18n("هیچ خروجی‌ای باز نیست","No available exits") : (sv.pin ? i18n("ثابت روی ","Pinned to ") : i18n("از ","Via ")) + (exitOf(live.exit) || {}).name)));
   }
   const body = h("tbody");
   for (const x of S.exits) {
     const l = liveExit(x.id);
     const row = h("tr", {}, h("th", { scope: "row" }, h("div", { class: "row-exit" }, thumb(x.kind),
-      h("div", {}, h("b", {}, x.name), h("small", {}, !x.enabled ? "خاموش" : l.err ? l.err : l.trace && l.trace.ip ? [ltr(l.trace.ip), " ", country(l.trace.country)] : "تست نشده")))));
+      h("div", {}, h("b", {}, x.name), h("small", {}, !x.enabled ? i18n("خاموش","Off") : l.err ? l.err : l.trace && l.trace.ip ? [ltr(l.trace.ip), " ", country(l.trace.country)] : i18n("تست نشده","Not tested"))))));
     for (const sv of services) {
       const r = (l.results || {})[sv.id];
       const used = liveSvc(sv.id).exit === x.id;
@@ -1079,36 +1134,36 @@ function comparison(services) {
       const rank = (sv.priority || []).indexOf(x.id);
       let st = "none", word = "—";
       if (x.enabled) {
-        if (l.checking) { st = "none checking"; word = "در حال تست"; }
+        if (l.checking) { st = "none checking"; word = i18n("در حال تست","Testing"); }
         else if (l.err) { st = "error"; word = STATE_WORD.error; }
         else if (r) { st = r.state; word = stateWord(sv.id, r.state) || r.state; }
-        else word = "تست نشده";
+        else word = i18n("تست نشده","Not tested");
       }
-      if (sv.priority?.length && rank < 0) word = "خارج از فهرست";
+      if (sv.priority?.length && rank < 0) word = i18n("خارج از فهرست","Outside list");
       if (rank >= 0) word = fa(rank+1) + " · " + word;
       const cls = ["cell", x.enabled && !l.checking ? "" : st, used ? "used" : "", pinned ? "pinned" : "", used && r && r.state !== "ok" ? "notok" : ""].join(" ");
       row.append(h("td", {}, h("button", {
         class: cls, type: "button", disabled: !x.enabled,
-        title: sv.priority?.length ? "ویرایش اولویت‌ها" : r && r.detail ? r.detail : pinned ? "دوباره بزنید تا خودکار شود" : "ثابت کردن " + sv.name + " روی این خروجی",
+        title: sv.priority?.length ? i18n("ویرایش اولویت‌ها","Edit priorities") : r && r.detail ? r.detail : pinned ? i18n("دوباره بزنید تا خودکار شود","Click again for automatic") : i18n("ثابت کردن ","Pin ") + sv.name + i18n(" روی این خروجی"," to this exit"),
         "aria-pressed": pinned ? "true" : "false",
-        "aria-label": sv.name + " از " + x.name + ": " + word,
+        "aria-label": sv.name + i18n(" از "," of ") + x.name + ": " + word,
         onclick: (ev) => sv.priority?.length ? openPriority(sv) : act(ev.currentTarget, () => api("PUT", "services/" + sv.id, { pin: pinned ? "" : x.id }),
-          pinned ? sv.name + ": انتخاب خودکار" : sv.name + " روی " + x.name + " ثابت شد"),
+          pinned ? sv.name + i18n(": انتخاب خودکار",": Automatic") : sv.name + i18n(" روی "," pinned to ") + x.name + i18n(" ثابت شد","")),
       }, pinned ? icon("pin") : h("i", { class: "dot " + (r && !l.err ? r.state : l.err ? "error" : "") }),
-        h("span", {}, word, used ? h("small", {}, pinned ? "ثابت" : r && r.state === "ok" ? "در حال استفاده" : "بهتری پیدا نشد") : null))));
+        h("span", {}, word, used ? h("small", {}, pinned ? i18n("ثابت","Pinned") : r && r.state === "ok" ? i18n("در حال استفاده","In use") : i18n("بهتری پیدا نشد","No better route")) : null))));
     }
     body.append(row);
   }
   t.append(h("thead", {}, hr), body);
   return h("div", {},
     h("section", {},
-      h("p",{class:"muted"},"برای تنظیم اولویت، نام سایت را بزنید. برای سایت‌های بدون فهرست، انتخاب خانه مسیر را ثابت می‌کند و انتخاب دوباره آن را به حالت خودکار برمی‌گرداند."),
-      services.length ? h("div", { class: "matrix-scroll" }, t) : h("p", { class: "empty" }, "هیچ سرویسی روشن نیست. از داشبورد، روی یک سرویس بزنید و روشنش کنید."),
+      h("p",{class:"muted"},i18n("برای تنظیم اولویت، نام سایت را بزنید. برای سایت‌های بدون فهرست، انتخاب خانه مسیر را ثابت می‌کند و انتخاب دوباره آن را به حالت خودکار برمی‌گرداند.","Click a site name to set priorities. Without a list, select a cell to pin an exit or select again for automatic routing.")),
+      services.length ? h("div", { class: "matrix-scroll" }, t) : h("p", { class: "empty" }, i18n("هیچ سرویسی روشن نیست. از داشبورد، روی یک سرویس بزنید و روشنش کنید.","No services enabled. Select a service on the dashboard to enable it.")),
       h("div", { class: "legend" },
-        h("span", {}, h("i", { class: "dot ok" }), "باز است"),
-        h("span", {}, h("i", { class: "dot geo" }), "کشور را قبول نکرد"),
-        h("span", {}, h("i", { class: "dot challenge" }), "IP بسته شده (کپچا)"),
-        h("span", {}, h("i", { class: "dot error" }), "خود خروجی وصل نشد"))));
+        h("span", {}, h("i", { class: "dot ok" }), i18n("باز است","Available")),
+        h("span", {}, h("i", { class: "dot geo" }), i18n("کشور را قبول نکرد","Region rejected")),
+        h("span", {}, h("i", { class: "dot challenge" }), i18n("IP بسته شده (کپچا)","IP challenged (CAPTCHA)")),
+        h("span", {}, h("i", { class: "dot error" }), i18n("خود خروجی وصل نشد","Exit unreachable")))));
 }
 
 /* ============================ connect ============================ */
@@ -1126,55 +1181,56 @@ function controlPage(title,banner,sections){
     nav.append(h("button",{type:"button",onclick:()=>show(i)},routeIcon(key),label));
     body.append(node);
   });
-  show(location.hash==="#update" ? sections.length-1 : 0);
+  const initial=location.hash==="#update" ? sections.length-1 : location.hash==="#backup" ? sections.length-2 : 0;
+  show(takePanelIndex(sections.length,initial));
   return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title)),
     banner,h("div",{class:"control-layout"},nav,body));
 }
 
 function connectionGuide(p){
   const addr="127.0.0.1:"+p.port;
-  const auth=p.user?"نام کاربری و رمز پروکسی را وارد کنید.":"نام کاربری و رمز را خالی بگذارید.";
+  const auth=p.user?i18n("نام کاربری و رمز پروکسی را وارد کنید.","Enter your proxy username and password."):i18n("نام کاربری و رمز را خالی بگذارید.","Leave username and password blank.");
   const command=`curl --max-time 15 --proxy socks5h://${addr}${p.user?' --proxy-user "USERNAME"':''} -I https://example.com`;
   const steps=(...items)=>h("ol",{class:"guide-steps"},items.map(([text,action])=>h("li",{},h("div",{},text,action))));
   const rule=S.snippet.rule;
   const copyJSON=(title,obj)=>netButton(title,()=>copy(JSON.stringify(obj,null,2)));
   return [
-    ["شروع سریع","paths",netCard("اتصال برنامه روی همین سرور",
-      steps(["در برنامهٔ مقصد، تنظیمات شبکه یا Proxy را باز کنید و حالت دستی را انتخاب کنید."],
-        ["نوع اتصال را روی SOCKS5 بگذارید. اگر برنامه فقط HTTP دارد، همان پورت را برای HTTP وارد کنید."],
-        [h("span",{},"در قسمت Host بنویسید ",ltr("127.0.0.1")," و در Port عدد ",ltr(p.port)," را وارد کنید. ",auth)],
-        ["برای اجرای قوانین دامنه، در صورت پشتیبانی گزینهٔ «DNS از طریق پروکسی» را روشن کنید. تنظیمات را ذخیره کنید و یک سایت را باز کنید."]),
-      h("div",{class:"guide-tip"},"روی گوشی یا کامپیوتر دیگر، 127.0.0.1 به همان دستگاه اشاره می‌کند. برای اتصال از راه دور، راهنمای «دستگاه دیگر» را ببینید."),
-      netNote("انتقال UDP فقط از طریق SOCKS5 و با خروجی مستقیم، IPv4، IPv6 یا WARP پشتیبانی می‌شود."))],
-    ["Xray و 3x-ui","layers",h("div",{class:"stack"},netCard("اتصال Xray روی همین سرور",
-      netNote("از تنظیمات فعلی Xray نسخهٔ پشتیبان بگیرید. برای تنظیم دستی مراحل زیر را دنبال کنید یا از ابزار ادغام پایین صفحه استفاده کنید."),
-      steps(["در تنظیمات Xray، بخش Outbounds، یک خروجی جدید بسازید و JSON را وارد کنید. خروجی پیش‌فرض را حفظ کنید.",
-        copyJSON("کپی خروجی Xray",S.snippet.outbound)],
-        rule.domain?.length?["در Routing، قانون را بعد از قوانین حفاظتی و قبل از قوانین عمومی قرار دهید. با تغییر دامنه‌های سرویس‌ها، این قانون را هم به‌روز کنید.",copyJSON("کپی قانون سرویس‌ها",rule)]:
-        ["ابتدا یک سرویس را روشن کنید و دوباره به این صفحه برگردید تا قانون دامنه ساخته شود."],
-        ["اگر ورودی فقط IP دریافت می‌کند، Sniffing را برای HTTP و TLS فعال کنید. تنظیمات را بررسی و ذخیره کنید، سپس Xray را راه‌اندازی مجدد کنید."]),
-      p.user&&netNote("خروجی کپی‌شده شامل رمز پروکسی است. آن را منتشر نکنید.")),networkPanel("merge"))],
-    ["دستگاه دیگر","dns",netCard("اتصال از طریق تونل SSH",
-      netNote("با دسترسی SSH می‌توانید پروکسی را محلی نگه دارید. این روش به باز کردن پورت پروکسی در اینترنت نیاز ندارد."),
-      steps(["روی دستگاه خودتان، در ترمینال نام کاربری و نشانی سرور را جایگزین کنید. اگر پورت SSH متفاوت است، گزینهٔ ‎-p‎ و شمارهٔ پورت را اضافه کنید.",
+    [i18n("شروع سریع","Quick start"),"paths",netCard(i18n("اتصال برنامه روی همین سرور","Connect an app on this server"),
+      steps([i18n("در برنامهٔ مقصد، تنظیمات شبکه یا Proxy را باز کنید و حالت دستی را انتخاب کنید.","Open your app\u2019s proxy settings and choose manual setup.")],
+        [i18n("نوع اتصال را روی SOCKS5 بگذارید. اگر برنامه فقط HTTP دارد، همان پورت را برای HTTP وارد کنید.","Select SOCKS5. For HTTP-only apps, use the same port.")],
+        [h("span",{},i18n("در قسمت Host بنویسید ","Set Host to "),ltr("127.0.0.1"),i18n(" و در Port عدد "," and Port to "),ltr(p.port),i18n(" را وارد کنید. ",". "),auth)],
+        [i18n("برای اجرای قوانین دامنه، در صورت پشتیبانی گزینهٔ «DNS از طریق پروکسی» را روشن کنید. تنظیمات را ذخیره کنید و یک سایت را باز کنید.","Enable proxy DNS if available for domain rules. Save and open a site.")]),
+      h("div",{class:"guide-tip"},i18n("روی گوشی یا کامپیوتر دیگر، 127.0.0.1 به همان دستگاه اشاره می‌کند. برای اتصال از راه دور، راهنمای «دستگاه دیگر» را ببینید.","On another device, 127.0.0.1 points to that device. See Another device for remote access.")),
+      netNote(i18n("انتقال UDP فقط از طریق SOCKS5 و با خروجی مستقیم، IPv4، IPv6 یا WARP پشتیبانی می‌شود.","UDP requires SOCKS5 and a direct, IPv4, IPv6 or WARP exit.")))],
+    [i18n("Xray و 3x-ui","Xray and 3x-ui"),"layers",h("div",{class:"stack"},netCard(i18n("اتصال Xray روی همین سرور","Connect Xray on this server"),
+      netNote(i18n("از تنظیمات فعلی Xray نسخهٔ پشتیبان بگیرید. برای تنظیم دستی مراحل زیر را دنبال کنید یا از ابزار ادغام پایین صفحه استفاده کنید.","Back up Xray first. Follow the steps below or use the merge tool.")),
+      steps([i18n("در تنظیمات Xray، بخش Outbounds، یک خروجی جدید بسازید و JSON را وارد کنید. خروجی پیش‌فرض را حفظ کنید.","In Xray Outbounds, add a new outbound and paste the JSON. Keep the default outbound."),
+        copyJSON(i18n("کپی خروجی Xray","Copy Xray outbound"),S.snippet.outbound)],
+        rule.domain?.length?[i18n("در Routing، قانون را بعد از قوانین حفاظتی و قبل از قوانین عمومی قرار دهید. با تغییر دامنه‌های سرویس‌ها، این قانون را هم به‌روز کنید.","Place the rule after protection rules and before general rules. Update it when service domains change."),copyJSON(i18n("کپی قانون سرویس‌ها","Copy service rule"),rule)]:
+        [i18n("ابتدا یک سرویس را روشن کنید و دوباره به این صفحه برگردید تا قانون دامنه ساخته شود.","Enable a service and return here to generate its domain rule.")],
+        [i18n("اگر ورودی فقط IP دریافت می‌کند، Sniffing را برای HTTP و TLS فعال کنید. تنظیمات را بررسی و ذخیره کنید، سپس Xray را راه‌اندازی مجدد کنید.","If only IPs reach the inbound, enable HTTP and TLS sniffing. Validate, save and restart Xray.")]),
+      p.user&&netNote(i18n("خروجی کپی‌شده شامل رمز پروکسی است. آن را منتشر نکنید.","The copied outbound contains your proxy password. Keep it private."))),networkPanel("merge"))],
+    [i18n("دستگاه دیگر","Another device"),"dns",netCard(i18n("اتصال از طریق تونل SSH","Connect via SSH tunnel"),
+      netNote(i18n("با دسترسی SSH می‌توانید پروکسی را محلی نگه دارید. این روش به باز کردن پورت پروکسی در اینترنت نیاز ندارد.","SSH lets you keep the proxy local without exposing its port to the internet.")),
+      steps([i18n("روی دستگاه خودتان، در ترمینال نام کاربری و نشانی سرور را جایگزین کنید. اگر پورت SSH متفاوت است، گزینهٔ ‎-p‎ و شمارهٔ پورت را اضافه کنید.","Replace the username and server address in your local terminal. Add -p and the port for a custom SSH port."),
         commandBox(`ssh -N -L 127.0.0.1:1080:${addr} USER@SERVER`)],
-        ["اثر انگشت سرور را بررسی کنید و وارد شوید. پنجرهٔ ترمینال را تا پایان استفاده باز بگذارید."],
-        [h("span",{},"در برنامهٔ دستگاه خود، SOCKS5 را روی ",ltr("127.0.0.1:1080")," تنظیم کنید. ",auth)]),
-      netNote("اگر ۱۰۸۰ اشغال است، آن را در دستور و برنامه با یک پورت آزاد جایگزین کنید."))],
-    ["آزمون و رفع خطا","test",netCard("بررسی اتصال به پروکسی",
-      netNote("این دستور را در ترمینال خود سرور اجرا کنید. پاسخ HTTP نشان می‌دهد که مقصد پاسخ داده است. برای آزمون HTTP به‌جای socks5h بنویسید http."),
-      p.user&&netNote("USERNAME را با نام کاربری پروکسی جایگزین کنید. curl رمز را جداگانه می‌پرسد."),
+        [i18n("اثر انگشت سرور را بررسی کنید و وارد شوید. پنجرهٔ ترمینال را تا پایان استفاده باز بگذارید.","Verify the server fingerprint and sign in. Keep the terminal open.")],
+        [h("span",{},i18n("در برنامهٔ دستگاه خود، SOCKS5 را روی ","Set SOCKS5 in your app to "),ltr("127.0.0.1:1080"),i18n(" تنظیم کنید. ",". "),auth)]),
+      netNote(i18n("اگر ۱۰۸۰ اشغال است، آن را در دستور و برنامه با یک پورت آزاد جایگزین کنید.","If 1080 is busy, use a free port in both the command and the app.")))],
+    [i18n("آزمون و رفع خطا","Troubleshooting"),"test",netCard(i18n("بررسی اتصال به پروکسی","Test proxy connectivity"),
+      netNote(i18n("این دستور را در ترمینال خود سرور اجرا کنید. پاسخ HTTP نشان می‌دهد که مقصد پاسخ داده است. برای آزمون HTTP به‌جای socks5h بنویسید http.","Run on the server. An HTTP response confirms the destination replied. Replace socks5h with http to test HTTP.")),
+      p.user&&netNote(i18n("USERNAME را با نام کاربری پروکسی جایگزین کنید. curl رمز را جداگانه می‌پرسد.","Replace USERNAME with the proxy username. curl prompts for the password.")),
       commandBox(command),
-      ...[["اتصال رد می‌شود","نشانی و پورت ذخیره‌شده را بررسی کنید. اگر برنامه داخل کانتینر است، نشانی محلی آن با سرور میزبان فرق دارد."],
-        ["خطای ۴۰۷ یا خطای احراز هویت","نام کاربری و رمز پروکسی را از «دسترسی اصلی» بررسی کنید. رمز ورود به پنل جداست."],
-        ["سایت از خروجی دیگری باز می‌شود","در روتینگ، آزمایش مسیر را با دامنه و پورت مقصد اجرا کنید. اولویت سرویس و خروجی ثابت پورت را هم بررسی کنید."],
-        ["اتصال زمان می‌برد یا قطع می‌شود","وضعیت گذرگاه‌ها و دفتر وقایع را ببینید. اگر از تونل استفاده می‌کنید، باز بودن نشست SSH را بررسی کنید."]]
+      ...[[i18n("اتصال رد می‌شود","Connection refused"),i18n("نشانی و پورت ذخیره‌شده را بررسی کنید. اگر برنامه داخل کانتینر است، نشانی محلی آن با سرور میزبان فرق دارد.","Check the saved address and port. A container has its own loopback address.")],
+        [i18n("خطای ۴۰۷ یا خطای احراز هویت","407 or authentication error"),i18n("نام کاربری و رمز پروکسی را از «دسترسی اصلی» بررسی کنید. رمز ورود به پنل جداست.","Check the proxy credentials under Main access. Panel credentials are separate.")],
+        [i18n("سایت از خروجی دیگری باز می‌شود","Site uses another exit"),i18n("در روتینگ، آزمایش مسیر را با دامنه و پورت مقصد اجرا کنید. اولویت سرویس و خروجی ثابت پورت را هم بررسی کنید.","Test the domain and port in Routing. Check service priorities and fixed exits.")],
+        [i18n("اتصال زمان می‌برد یا قطع می‌شود","Slow or dropped connection"),i18n("وضعیت گذرگاه‌ها و دفتر وقایع را ببینید. اگر از تونل استفاده می‌کنید، باز بودن نشست SSH را بررسی کنید.","Check exit status and Events. If tunneling, keep the SSH session open.")]]
         .map(([q,a])=>h("details",{class:"net-detail"},h("summary",{},q),netNote(a))))],
   ];
 }
 
 function commandBox(text){
-  return h("div",{class:"command-box"},h("code",{dir:"ltr"},text),netButton("کپی دستور",()=>copy(text)));
+  return h("div",{class:"command-box"},h("code",{dir:"ltr"},text),netButton(i18n("کپی دستور","Copy command"),()=>copy(text)));
 }
 
 function viewConnect() {
@@ -1182,20 +1238,20 @@ function viewConnect() {
   const local=p.listen==="127.0.0.1";
   const addr=(local?p.listen:location.hostname)+":"+p.port;
   const notes = [];
-  if (S.host.xui) notes.push(h("p", { class: "note" }, h("i", { class: "dot ok" }), "3x-ui روی این سرور پیدا شد."));
-  if (S.host.neotunnel) notes.push(h("p", { class: "note" }, "نئوتانل روی این سرور است. مسیر سوکت دروازه: ", ltr("/run/darvazeh/api.sock")));
-  if (p.listen !== "127.0.0.1") notes.push(h("p", { class: "note warn" }, "پروکسی از بیرون سرور هم باز است؛ رمزش را محکم نگه دارید."));
+  if (S.host.xui) notes.push(h("p", { class: "note" }, h("i", { class: "dot ok" }), i18n("3x-ui روی این سرور پیدا شد.","3x-ui detected on this server.")));
+  if (S.host.neotunnel) notes.push(h("p", { class: "note" }, i18n("نئوتانل روی این سرور است. مسیر سوکت دروازه: ","NeoTunnel detected. DARVAZEH socket: "), ltr("/run/darvazeh/api.sock")));
+  if (p.listen !== "127.0.0.1") notes.push(h("p", { class: "note warn" }, i18n("پروکسی از بیرون سرور هم باز است؛ رمزش را محکم نگه دارید.","This proxy is reachable remotely. Use a strong password.")));
 
   const form = h("form", { class: "form" },
-    h("fieldset", { class: "seg" }, h("legend", { class: "sr" }, "چه کسی وصل شود"),
-      h("label", {}, h("input", { type: "radio", name: "listen", value: "127.0.0.1", checked: p.listen === "127.0.0.1" }), h("span", {}, "فقط همین سرور")),
-      h("label", {}, h("input", { type: "radio", name: "listen", value: "0.0.0.0", checked: p.listen !== "127.0.0.1" }), h("span", {}, "از هر جا، با رمز"))),
-    h("label", { class: "field" }, h("span", {}, "پورت"), h("input", { name: "port", type: "number", min: 1, max: 65535, dir: "ltr", value: p.port, required: true })),
+    h("fieldset", { class: "seg" }, h("legend", { class: "sr" }, i18n("چه کسی وصل شود","Access")),
+      h("label", {}, h("input", { type: "radio", name: "listen", value: "127.0.0.1", checked: p.listen === "127.0.0.1" }), h("span", {}, i18n("فقط همین سرور","This server only"))),
+      h("label", {}, h("input", { type: "radio", name: "listen", value: "0.0.0.0", checked: p.listen !== "127.0.0.1" }), h("span", {}, i18n("از هر جا، با رمز","Anywhere with password")))),
+    h("label", { class: "field" }, h("span", {}, i18n("پورت","Port")), h("input", { name: "port", type: "number", min: 1, max: 65535, dir: "ltr", value: p.port, required: true })),
     h("div", { class: "row2" },
-      h("label", { class: "field" }, h("span", {}, "نام کاربری"), h("input", { name: "user", dir: "ltr", autocomplete: "off", value: p.user || "" })),
-      h("label", { class: "field" }, h("span", {}, "رمز پروکسی"), h("input", { name: "pass", type:"password", dir: "ltr", autocomplete: "new-password", value: p.pass || "" }))),
-    h("p",{class:"guide-tip public-warning"},"پروکسی روی همهٔ رابط‌های IPv4 گوش می‌دهد. رمز قوی انتخاب کنید و دسترسی را در فایروال محدود کنید. SOCKS5 و HTTP به‌تنهایی اطلاعات ورود را رمزگذاری نمی‌کنند."),
-    h("div", {}, h("button", { class: "pill dark", type: "submit" }, "ذخیره‌ی پروکسی")));
+      h("label", { class: "field" }, h("span", {}, i18n("نام کاربری","Username")), h("input", { name: "user", dir: "ltr", autocomplete: "off", value: p.user || "" })),
+      h("label", { class: "field" }, h("span", {}, i18n("رمز پروکسی","Proxy password")), h("input", { name: "pass", type:"password", dir: "ltr", autocomplete: "new-password", value: p.pass || "" }))),
+    h("p",{class:"guide-tip public-warning"},i18n("پروکسی روی همهٔ رابط‌های IPv4 گوش می‌دهد. رمز قوی انتخاب کنید و دسترسی را در فایروال محدود کنید. SOCKS5 و HTTP به‌تنهایی اطلاعات ورود را رمزگذاری نمی‌کنند.","The proxy listens on all IPv4 interfaces. Use a strong password and restrict firewall access. SOCKS5 and HTTP alone do not encrypt credentials.")),
+    h("div", {}, h("button", { class: "pill dark", type: "submit" }, i18n("ذخیره‌ی پروکسی","Save proxy"))));
   function access(){
     const external=form.listen.value==="0.0.0.0";
     $(".public-warning",form).hidden=!external;
@@ -1206,24 +1262,24 @@ function viewConnect() {
   access();
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if(local && form.listen.value!==p.listen && !confirm("دسترسی عمومی به پروکسی فعال شود؟"))return;
+    if(local && form.listen.value!==p.listen && !confirm(i18n("دسترسی عمومی به پروکسی فعال شود؟","Allow public proxy access?")))return;
     act(form.querySelector("[type=submit]"), () => api("PUT", "proxy", {
       listen: form.listen.value, port: Number(form.port.value), user: form.user.value.trim(), pass: form.pass.value,
-    }), "پروکسی ذخیره شد");
+    }), i18n("پروکسی ذخیره شد","Proxy saved"));
   });
 
   const credentials=p.user?`${encodeURIComponent(p.user)}:${encodeURIComponent(p.pass)}@`:"";
   const banner=h("section",{class:"connect-banner"},
-    h("div",{},h("span",{},"پروکسی اصلی · ",local?"فقط همین سرور":"عمومی با رمز"),
+    h("div",{},h("span",{},i18n("پروکسی اصلی · ","Main proxy \u00b7 "),local?i18n("فقط همین سرور","This server only"):i18n("عمومی با رمز","Public with password")),
       h("strong",{class:"connect-address",dir:"ltr"},addr),
-      netRow(netButton("کپی نشانی",()=>copy(addr),true),...["socks5","http"].map(proto=>
-        netButton("کپی "+proto.toUpperCase(),()=>copy(`${proto}://${credentials}${addr}`)))),
-      p.user&&h("small",{},"لینک‌های SOCKS5 و HTTP شامل رمز هستند.")),
+      netRow(netButton(i18n("کپی نشانی","Copy address"),()=>copy(addr),true),...["socks5","http"].map(proto=>
+        netButton(i18n("کپی ","Copy ")+proto.toUpperCase(),()=>copy(`${proto}://${credentials}${addr}`)))),
+      p.user&&h("small",{},i18n("لینک‌های SOCKS5 و HTTP شامل رمز هستند.","SOCKS5 and HTTP links contain the password."))),
     s("svg",{viewBox:"0 0 460 180","aria-hidden":"true"},s("use",{href:"miniatures.svg#connect"})));
-  return controlPage("اتصال به دروازه",banner,[...connectionGuide(p),
-    ["دسترسی اصلی","rules",netCard("دسترسی به پروکسی اصلی",
-      netNote("تغییر پورت یا مشخصات ورود را در برنامه‌های متصل هم اعمال کنید. برای اتصال محلی بدون احراز هویت، هر دو فیلد ورود را خالی بگذارید."),notes,form)],
-    ["مدیریت پورت‌ها","stats",networkPanel("connect")]]);
+  return controlPage(i18n("اتصال به دروازه","Connect to DARVAZEH"),banner,[...connectionGuide(p),
+    [i18n("دسترسی اصلی","Main access"),"rules",netCard(i18n("دسترسی به پروکسی اصلی","Main proxy access"),
+      netNote(i18n("تغییر پورت یا مشخصات ورود را در برنامه‌های متصل هم اعمال کنید. برای اتصال محلی بدون احراز هویت، هر دو فیلد ورود را خالی بگذارید.","Update connected apps when changing ports or credentials. Leave both fields blank for local access without authentication.")),notes,form)],
+    [i18n("مدیریت پورت‌ها","Manage ports"),"stats",networkPanel("connect")]]);
 }
 
 /* ============================ history ============================ */
@@ -1241,62 +1297,213 @@ function viewHistory() {
     lastDay = d;
   }
   return h("div", {},
-    head("دفتر وقایع", "تغییر مسیرها، نشانی‌های تازه و خطاهای شبکه به ترتیب زمان."),
+    head(i18n("دفتر وقایع","Events"), i18n("تغییر مسیرها، نشانی‌های تازه و خطاهای شبکه به ترتیب زمان.","Route changes, new IPs and network errors in chronological order.")),
     h("section", { class: "card chronicle" },
-      h("h2", {class:"card-title"}, "رویدادهای شبکه",h("span",{class:"event-count"},fa(evs.length)+" رویداد")),
-      evs.length ? ol : h("p", { class: "empty" }, "هنوز رویدادی ثبت نشده است. تغییر مسیرها و نشانی‌های تازه اینجا نمایش داده می‌شوند.")));
+      h("h2", {class:"card-title"}, i18n("رویدادهای شبکه","Network events"),h("span",{class:"event-count"},fa(evs.length)+i18n(" رویداد"," events"))),
+      evs.length ? ol : h("p", { class: "empty" }, i18n("هنوز رویدادی ثبت نشده است. تغییر مسیرها و نشانی‌های تازه اینجا نمایش داده می‌شوند.","No events yet. Route changes and new addresses will appear here."))));
 }
 
 /* ============================ settings ============================ */
 
+function backupPanel(){
+  const password=h("input",{id:"backup-password",type:"password",dir:"ltr",autocomplete:"current-password",required:true});
+  const output=netOutput();
+  const download=h("button",{type:"submit",class:"pill dark"},i18n("دانلود فایل پشتیبان","Download backup"));
+  const form=h("form",{class:"form"},netField(i18n("رمز فعلی پنل","Current panel password"),password),netRow(download),output);
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(download.disabled)return;
+    download.disabled=true;
+    output.textContent=i18n("در حال آماده‌سازی فایل…","Preparing file\u2026");
+    try{
+      const response=await fetch("api/backup",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-DARVAZEH":"1"},body:JSON.stringify({pass:password.value})});
+      if(response.status===401)showLogin();
+      if(!response.ok)throw Error(serverText((await response.json().catch(()=>({}))).error)||i18n("دریافت فایل ناموفق بود.","Download failed."));
+      const name=response.headers.get("content-disposition")?.match(/filename=(darvazeh-config-\d{8}-\d{6}\.json)$/)?.[1];
+      if(!name)throw Error(i18n("پاسخ سرور فایل پشتیبان نیست.","Response is not a backup."));
+      const url=URL.createObjectURL(await response.blob());
+      const link=h("a",{href:url,download:name});
+      form.append(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      output.textContent=i18n("دانلود شروع شد: ","Download started: ")+name;
+    }catch(err){output.textContent=err.message;}
+    finally{password.value="";download.disabled=false;}
+  };
+  const file=h("input",{type:"file",id:"restore-file",accept:".json,application/json",required:true});
+  const current=h("input",{type:"password",id:"restore-password",dir:"ltr",autocomplete:"current-password",required:true});
+  const apply=h("button",{id:"restore-submit",type:"submit",class:"pill dark"},i18n("بازیابی تنظیمات","Restore settings"));
+  const result=netOutput();
+  const restore=h("form",{class:"form"},netField(i18n("فایل پشتیبان JSON","JSON backup"),file),
+    netField(i18n("رمز فعلی پنل","Current panel password"),current),netRow(apply),result);
+  file.onchange=()=>{result.textContent="";};
+  restore.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(apply.disabled)return;
+    const source=file.files[0];
+    apply.disabled=file.disabled=current.disabled=true;
+    result.textContent="";
+    try{
+      if(!source||source.size>2*1024*1024)throw Error(i18n("فایل JSON تا ۲ مگابایت انتخاب کنید.","Select a JSON file up to 2 MB."));
+      let config;
+      try{config=JSON.parse(await source.text());}catch{throw Error(i18n("فایل JSON خوانده نشد.","Cannot read JSON."));}
+      if(!Array.isArray(config?.exits)||!Array.isArray(config.services)||!config.network?.Main||!config.proxy)
+        throw Error(i18n("فایل پشتیبان دروازه معتبر نیست.","Invalid DARVAZEH backup."));
+      const summary=i18n(`${fa(config.exits.length)} گذرگاه، ${fa(config.services.length)} سرویس و پورت پروکسی ${fa(config.proxy.port)}`,`${fa(config.exits.length)} exits, ${fa(config.services.length)} services, proxy port ${fa(config.proxy.port)}`);
+      if(!confirm(i18n(`${summary}\nتنظیمات فعلی پروکسی و مسیرها جایگزین می‌شوند. بازیابی انجام شود؟`,`${summary}\nReplace current proxy and routing settings with this backup?`)))return;
+      result.textContent=i18n("در حال بازیابی…","Restoring\u2026");
+      await api("POST","restore",{pass:current.value,config});
+      restore.reset();
+      result.textContent=i18n("تنظیمات بازیابی شد.","Settings restored.");
+      try{await refresh(false);}catch{result.textContent+=i18n(" برای دیدن تغییرات صفحه را تازه کنید."," Refresh to see changes.");}
+    }catch(err){result.textContent=err.message;}
+    finally{current.value="";apply.disabled=file.disabled=current.disabled=false;}
+  };
+  return h("div",{class:"stack"},netCard(i18n("پشتیبان‌گیری از تنظیمات","Back up settings"),
+    netNote(i18n("فایل JSON شامل تنظیمات فعلی پنل، پروکسی، گذرگاه‌ها، سرویس‌ها و قوانین مسیر است. گواهی TLS، برنامه و تاریخچهٔ مصرف داخل فایل نیستند.","The JSON includes panel, proxy, exit, service and routing settings. It excludes TLS certificates, the binary and traffic history.")),
+    netNote(i18n("این فایل رمزگذاری نشده و شامل اطلاعات محرمانهٔ اتصال است. آن را در جای امن نگه دارید.","This unencrypted file contains sensitive connection details. Store it securely.")),form),
+    netCard(i18n("بازیابی از فایل","Restore from file"),netNote(i18n("فقط فایل مورد اعتماد را انتخاب کنید. تنظیمات پروکسی، گذرگاه‌ها، سرویس‌ها، پایش و مسیرها جایگزین می‌شوند. آدرس پنل و اطلاعات ورود فعلی حفظ می‌شوند.","Choose a trusted file only. It replaces proxy, exit, service, monitoring and routing settings. Your current panel URL and login are preserved.")),restore));
+}
+
+function panelAddress(){
+  const current=S.panel_address;
+  const port=h("input",{id:"panel-port",type:"number",dir:"ltr",min:1,max:65535,required:true,value:current.port});
+  const path=h("input",{id:"panel-path",dir:"ltr",required:true,maxlength:66,spellcheck:"false",autocomplete:"off",value:current.path});
+  const pass=h("input",{id:"address-password",type:"password",dir:"ltr",required:true,autocomplete:"current-password"});
+  const preview=h("bdi",{id:"panel-preview",dir:"ltr",style:"overflow-wrap:anywhere"});
+  const save=h("button",{id:"address-save",type:"submit",class:"pill dark"},i18n("ذخیرهٔ نشانی پنل","Save panel address"));
+  const output=netOutput();
+  const address=(n,p)=>{
+    const url=new URL(location.origin);
+    if(n!==current.port)url.port=String(n);
+    url.pathname=`/${p}/`;
+    return url.href;
+  };
+  function update(){
+    const n=port.valueAsNumber,p=path.value.trim().replace(/^\/|\/$/g,"");
+    const valid=/^[a-zA-Z0-9_-]{4,64}$/.test(p);
+    path.setCustomValidity(valid?"":i18n("مسیر باید ۴ تا ۶۴ نویسه و فقط شامل حروف انگلیسی، عدد، خط تیره یا زیرخط باشد.","Use 4\u201364 letters (A\u2013Z), digits, hyphens or underscores."));
+    preview.textContent=valid&&port.validity.valid?address(n,p):"—";
+    save.disabled=n===current.port&&p===current.path;
+    return {port:n,path:p};
+  }
+  const random=netButton(i18n("ساخت مسیر تصادفی","Generate random path"),()=>{
+    path.value=Array.from(crypto.getRandomValues(new Uint8Array(8)),n=>n.toString(16).padStart(2,"0")).join("");
+    update();
+  });
+  const form=h("form",{class:"form"},
+    h("div",{class:"row2"},netField(i18n("پورت پنل","Panel port"),port),netField(i18n("مسیر ورود","Login path"),path)),
+    netNote(i18n("مسیر: ۴ تا ۶۴ نویسه از حروف انگلیسی، اعداد، خط تیره و زیرخط. قبل از تغییر پورت، دسترسی آن را در فایروال بررسی کنید.","Use 4\u201364 English letters, digits, hyphens or underscores. Check firewall access before changing ports.")),
+    netRow(random),netField(i18n("نشانی جدید","New URL"),preview),
+    netField(i18n("رمز فعلی پنل برای تأیید","Confirm with current password"),pass),netRow(save),output);
+  path.oninput=port.oninput=update;
+  update();
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(save.disabled)return;
+    const next=update();
+    if(!form.reportValidity()||!confirm(i18n(`نشانی پنل تغییر کند؟ همهٔ نشست‌ها بسته می‌شوند.\n${preview.textContent}`,`Change panel URL and sign out all sessions?\n${preview.textContent}`)))return;
+    save.disabled=port.disabled=path.disabled=random.disabled=pass.disabled=true;
+    output.textContent=i18n("در حال بررسی و ذخیره…","Checking and saving\u2026");
+    try{
+      const saved=await api("POST","panel-address",{...next,pass:pass.value});
+      addressChanged=true;
+      clearTimeout(pollTimer);
+      stopReleaseWatch();
+      const url=address(saved.port,saved.path);
+      const link=h("a",{id:"new-panel-link",href:url,dir:"ltr",style:"overflow-wrap:anywhere"},url);
+      fill($("#app"),netCard(i18n("نشانی پنل تغییر کرد","Panel address changed"),h("strong",{role:"status"},i18n("از لینک زیر دوباره وارد شوید.","Sign in again using this link.")),link,
+        netRow(netButton(i18n("کپی لینک","Copy link"),()=>copy(url)),netButton(i18n("ورود به پنل","Open panel"),()=>location.replace(url),true))));
+      window.scrollTo(0,0);
+      link.focus();
+    }catch(err){
+      output.textContent=err.message;
+      save.disabled=port.disabled=path.disabled=random.disabled=pass.disabled=false;
+    }finally{pass.value="";}
+  };
+  return netCard(i18n("نشانی ورود به پنل","Panel address"),form);
+}
+
 function viewSettings() {
   const st = S.settings;
-  const sw = (name, checked) => h("label", { class: "switch" }, h("input", { type: "checkbox", name, checked, "aria-label": name==="same_country"?"ترجیح کشور قبلی":"تعویض خودکار IP وارپ" }), h("i"));
+  const sw = (name, checked) => h("label", { class: "switch" }, h("input", { type: "checkbox", name, checked, "aria-label": name==="same_country"?i18n("ترجیح کشور قبلی","Prefer previous country"):i18n("تعویض خودکار IP وارپ","Automatic WARP IP rotation") }), h("i"));
   const f = h("form", { class: "form" },
-    h("label", { class: "field" }, h("span", {}, "فاصلهٔ آزمون‌ها به دقیقه"), h("input", { name: "check_minutes", type: "number", min: 2, max: 720, dir: "ltr", value: st.check_minutes, required: true }),
-      h("small",{},"بین ۲ تا ۷۲۰ دقیقه. فاصلهٔ کوتاه‌تر، خرابی مسیر را زودتر نشان می‌دهد و درخواست‌های بیشتری می‌فرستد.")),
-    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, "ترجیح کشور قبلی"),
-      h("small", {}, "در انتخاب خودکار، ابتدا خروجی‌های همان کشور بررسی می‌شوند. اگر مسیر سالمی پیدا نشود، کشور می‌تواند تغییر کند.")), sw("same_country", st.same_country)),
-    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, "IP تازه‌ی خودکار برای WARP"),
-      h("small", {}, "اگر هیچ خروجی‌ای برای یک سرویس جواب ندهد، WARP حساب تازه و IP تازه می‌گیرد.")), sw("auto_rotate", st.auto_rotate)),
-    h("label", { class: "field" }, h("span", {}, "حداکثر تعویض در ساعت · ۱ تا ۳۰"), h("input", { name: "rotate_hourly", type: "number", min: 1, max: 30, required:true, dir: "ltr", value: st.rotate_hourly })),
-    h("label", { class: "field" }, h("span", {}, "مسیر عمومی برای مقصدهای بدون قانون یا سرویس"),
-      h("select", { name: "other" }, h("option", { value: "" }, "مسیر عادی خود سرور"), S.exits.map((x) => h("option", { value: x.id, selected: st.other === x.id }, x.name)))),
-    netRow(h("button", { class: "pill dark", type: "submit" }, "ذخیره تنظیمات"),
-      h("button",{type:"reset",class:"pill"},"بازگردانی")));
-  const showLimit=()=>f.rotate_hourly.closest("label").hidden=!f.auto_rotate.checked;
-  f.auto_rotate.onchange=showLimit;
-  f.onreset=()=>queueMicrotask(showLimit);
-  showLimit();
+    h("label", { class: "field" }, h("span", {}, i18n("فاصلهٔ آزمون‌ها به دقیقه","Test interval in minutes")), h("input", { name: "check_minutes", type: "number", min: 2, max: 720, dir: "ltr", value: st.check_minutes, required: true }),
+      h("small",{},i18n("بین ۲ تا ۷۲۰ دقیقه. فاصلهٔ کوتاه‌تر، خرابی مسیر را زودتر نشان می‌دهد و درخواست‌های بیشتری می‌فرستد.","Set 2\u2013720 minutes. Shorter intervals detect failures faster and make more requests."))),
+    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("ترجیح کشور قبلی","Prefer previous country")),
+      h("small", {}, i18n("در انتخاب خودکار، ابتدا خروجی‌های همان کشور بررسی می‌شوند. اگر مسیر سالمی پیدا نشود، کشور می‌تواند تغییر کند.","Automatic routing tries the same country first, then other countries if needed."))), sw("same_country", st.same_country)),
+    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("تعویض IP هنگام قطع همهٔ مسیرهای سرویس","Rotate IP when all service routes fail")),
+      h("small", {}, i18n("اگر هیچ مسیری برای یک سرویس خودکار پاسخ ندهد، از WARP متصل نشانی تازه درخواست می‌شود. برای بازیابی خود گذرگاه، کلید روی کارت WARP را روشن کنید.","If all automatic routes fail, request a new IP from a connected WARP exit. Use the switch on its card for exit recovery."))), sw("auto_rotate", st.auto_rotate)),
+    h("label", { class: "field" }, h("span", {}, i18n("سقف تلاش خودکار WARP در ساعت · ۱ تا ۳۰","WARP attempts per hour \u00b7 1\u201330")), h("input", { name: "rotate_hourly", type: "number", min: 1, max: 30, required:true, dir: "ltr", value: st.rotate_hourly }),
+      h("small",{},i18n("این سقف بین همهٔ گذرگاه‌های WARP مشترک است. تغییر دستی از منوی سه‌نقطه انجام می‌شود.","Shared across WARP exits. Use the three-dot menu for manual changes."))),
+    h("label", { class: "field" }, h("span", {}, i18n("مسیر عمومی برای مقصدهای بدون قانون یا سرویس","Default route for unmatched destinations")),
+      h("select", { name: "other" }, h("option", { value: "" }, i18n("مسیر عادی خود سرور","Server default")), S.exits.map((x) => h("option", { value: x.id, selected: st.other === x.id }, x.name)))),
+    netRow(h("button", { class: "pill dark", type: "submit" }, i18n("ذخیره تنظیمات","Save settings")),
+      h("button",{type:"reset",class:"pill"},i18n("بازگردانی","Reset"))));
   f.addEventListener("submit", (ev) => {
     ev.preventDefault();
     act(f.querySelector("[type=submit]"), () => api("PUT", "settings", {
       check_minutes: Number(f.check_minutes.value), same_country: f.same_country.checked, auto_rotate: f.auto_rotate.checked,
       rotate_hourly: Number(f.rotate_hourly.value), other: f.other.value,
-    }), "تنظیمات ذخیره شد");
+    }), i18n("تنظیمات ذخیره شد","Settings saved"));
   });
 
+  const username=h("input",{id:"panel-username",dir:"auto",autocomplete:"username",value:S.user,required:true,maxlength:64});
+  const currentPass=h("input",{id:"username-password",type:"password",dir:"ltr",autocomplete:"current-password",required:true});
+  const rename=h("button",{type:"submit",class:"pill dark"},i18n("تغییر نام کاربری","Change username"));
+  const result=netOutput();
+  const account=h("form",{class:"form"},h("div",{class:"row2"},netField(i18n("نام کاربری پنل","Panel username"),username),netField(i18n("رمز فعلی","Current password"),currentPass)),
+    netRow(rename),result);
+  account.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(rename.disabled)return;
+    rename.disabled=true;
+    const user=username.value.trim();
+    try{
+      await api("POST","username",{user,pass:currentPass.value});
+      $("#login-form [name=user]").value=user;
+      showLogin();
+      toast(i18n("نام کاربری تغییر کرد. با رمز قبلی وارد شوید.","Username changed. Sign in with your existing password."));
+    }catch(err){result.textContent=err.message;}
+    finally{currentPass.value="";rename.disabled=false;}
+  };
+  const generate=netButton(i18n("ساخت رمز تصادفی","Generate password"),()=>{
+    const password=Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,"0")).join("");
+    pf.new.value=pf.repeat.value=password;
+    pf.repeat.setCustomValidity("");
+    pf.new.type="text";
+    reveal.textContent=i18n("پنهان کردن رمز","Hide password");
+    pf.new.select();
+  });
+  const reveal=netButton(i18n("نمایش رمز تازه","Show new password"),()=>{
+    pf.new.type=pf.new.type==="password"?"text":"password";
+    reveal.textContent=pf.new.type==="password"?i18n("نمایش رمز تازه","Show new password"):i18n("پنهان کردن رمز","Hide password");
+  });
   const pf = h("form", { class: "form" },
-    h("label", { class: "field" }, h("span", {}, "نام کاربری"), h("input", { name: "user", dir: "ltr", autocomplete: "username", value: S.user, required: true })),
-    h("label", { class: "field" }, h("span", {}, "رمز فعلی"), h("input", { name: "old", type: "password", dir: "ltr", autocomplete: "current-password", required: true })),
-    h("label", { class: "field" }, h("span", {}, "رمز تازه"), h("input", { name: "new", type: "password", dir: "ltr", autocomplete: "new-password", minlength: 8, required: true })),
-    netField("تکرار رمز تازه",h("input",{name:"repeat",type:"password",dir:"ltr",autocomplete:"new-password",required:true})),
-    h("div", {}, h("button", { class: "pill dark", type: "submit" }, "تغییر اطلاعات ورود")));
-  pf.oninput=()=>pf.repeat.setCustomValidity(pf.repeat.value===pf.new.value?"":"تکرار رمز با رمز تازه یکسان نیست.");
+    h("label", { class: "field" }, h("span", {}, i18n("رمز فعلی","Current password")), h("input", { name: "old", type: "password", dir: "ltr", autocomplete: "current-password", required: true })),
+    h("label", { class: "field" }, h("span", {}, i18n("رمز تازه","New password")), h("input", { name: "new", type: "password", dir: "ltr", autocomplete: "new-password", minlength: 8, required: true })),
+    netField(i18n("تکرار رمز تازه","Repeat new password"),h("input",{name:"repeat",type:"password",dir:"ltr",autocomplete:"new-password",required:true})),
+    netRow(generate,reveal),
+    h("div", {}, h("button", { class: "pill dark", type: "submit" }, i18n("تغییر رمز عبور","Change password"))));
+  pf.oninput=()=>pf.repeat.setCustomValidity(pf.repeat.value===pf.new.value?"":i18n("تکرار رمز با رمز تازه یکسان نیست.","Passwords do not match."));
   pf.addEventListener("submit", (ev) => {
     ev.preventDefault();
     act(pf.querySelector("[type=submit]"), async () => {
-      await api("PUT", "password", { old: pf.old.value, user: pf.user.value, new: pf.new.value });
+      await api("PUT", "password", { old: pf.old.value, user: S.user, new: pf.new.value });
       pf.old.value = pf.new.value = pf.repeat.value = "";
-    }, "رمز عوض شد");
+    }, i18n("رمز عوض شد","Password changed"));
   });
 
-  return controlPage("تنظیمات دروازه",null,[
-    ["پایش و جابه‌جایی","test",netCard("پایش سلامت مسیرها",f)],
-    ["امنیت پنل","rules",netCard("اطلاعات ورود به پنل",
-      netNote("رمز تازه باید حداقل ۸ نویسه داشته باشد. با ذخیره، نشست‌های قبلی پایان می‌یابند و باید دوباره وارد شوید. رمز پروکسی تغییر نمی‌کند."),pf)],
-    ["حفاظت شبکه","dns",networkPanel("settings")],
-    ["به‌روزرسانی","layers",updatePanel()]
+  return controlPage(i18n("تنظیمات دروازه","Settings"),null,[
+    [i18n("پایش و جابه‌جایی","Monitoring and failover"),"test",netCard(i18n("پایش سلامت مسیرها","Route health checks"),f)],
+    [i18n("امنیت پنل","Panel security"),"rules",h("div",{class:"stack security-desk"},panelAddress(),
+      netCard(i18n("نام کاربری","Username"),netNote(i18n("بعد از تغییر نام کاربری، با همان رمز دوباره وارد شوید.","After changing your username, sign in again with the same password.")),account),netCard(i18n("رمز عبور","Password"),
+      netNote(i18n("رمز تازه باید حداقل ۸ نویسه داشته باشد. با ذخیره، نشست‌های قبلی پایان می‌یابند و باید دوباره وارد شوید. رمز پروکسی تغییر نمی‌کند.","Use at least 8 characters. Saving signs out all sessions. The proxy password stays unchanged.")),pf))],
+    [i18n("حفاظت شبکه","Network protection"),"dns",networkPanel("settings")],
+    [i18n("پشتیبان‌گیری","Backup"),"layers",backupPanel()],
+    [i18n("به‌روزرسانی","Updates"),"layers",updatePanel()]
   ]);
 }
 
@@ -1308,9 +1515,9 @@ const xf = $("#exit-form");
 for (const el of $$("[data-art]", xf)) el.append(art(ART[el.dataset.art]));
 
 const addons = [
-  ["psiphon","سایفون","برنامهٔ Psiphon Labs"],
-  ["opera","Opera","داخلی، بدون دانلود"],
-  ["hola","Hola","نسخهٔ غیررسمی hola-proxy"]
+  ["psiphon",i18n("سایفون","Psiphon"),i18n("برنامهٔ Psiphon Labs","Psiphon Labs client")],
+  ["opera","Opera",i18n("داخلی، بدون دانلود","Built in, no download")],
+  ["hola","Hola",i18n("نسخهٔ غیررسمی hola-proxy","Unofficial hola-proxy")]
 ];
 let installing = "";
 let exitSession = 0;
@@ -1319,14 +1526,14 @@ function showAddons(selected) {
   fill($("#addon-list"), addons.map(([kind,name,source])=>{
     const ready = !!S.addons?.[kind];
     const busy = installing === kind;
-    const action = kind==="opera" ? "فعال‌سازی" : "نصب";
+    const action = kind==="opera" ? i18n("فعال‌سازی","Activate") : i18n("نصب","Install");
     const image = h("span",{class:"k-art","aria-hidden":"true"},art(ART[kind] || ART.opera));
     if (ready) return h("label",{},
       h("input",{type:"radio",name:"kind",value:kind,checked:kind===selected}),
-      image,h("b",{},name),h("small",{class:"addon-ready"},kind==="opera"?"فعال":"نصب شده"));
+      image,h("b",{},name),h("small",{class:"addon-ready"},kind==="opera"?i18n("فعال","Active"):i18n("نصب شده","Installed")));
     return h("div",{class:"addon-off"},image,h("b",{},name),h("small",{},source),
       h("button",{type:"button",class:"pill","aria-label":action+" "+name,disabled:!!installing,
-        onclick:()=>installAddon(kind,name)},busy?"در حال آماده‌سازی…":action));
+        onclick:()=>installAddon(kind,name)},busy?i18n("در حال آماده‌سازی…","Preparing\u2026"):action));
   }));
   $("#exit-save").disabled=!!installing && !editing;
 }
@@ -1338,11 +1545,11 @@ async function installAddon(kind,name) {
   const message=$("#addon-message");
   installing=kind;
   showAddons(selected);
-  message.textContent=kind==="opera"?"در حال فعال‌سازی Opera…":"در حال دریافت و بررسی فایل "+name+" روی سرور…";
+  message.textContent=kind==="opera"?i18n("در حال فعال‌سازی Opera…","Activating Opera\u2026"):i18n("در حال دریافت و بررسی فایل ","Downloading and checking ")+name+i18n(" روی سرور…"," on server\u2026");
   try {
     await api("POST","addons/"+kind+"/install",{});
     S.addons={...S.addons,[kind]:true};
-    if (session===exitSession) message.textContent=name+" آماده است. برای ساخت خروجی، تنظیمات را انتخاب کنید و «افزودن» را بزنید.";
+    if (session===exitSession) message.textContent=name+i18n(" آماده است. برای ساخت خروجی، تنظیمات را انتخاب کنید و «افزودن» را بزنید."," is ready. Choose settings and click Add.");
   } catch(e) {
     if (session===exitSession) message.textContent=e.message;
     else toast(e.message,true);
@@ -1368,27 +1575,27 @@ function syncKind() {
 function autoName(kind) {
   if (kind === "hola") return "Hola " + country(xf.hola_region.value);
   if (kind === "opera") return "Opera " + OPERA_WORD[xf.opera_region.value];
-  if (kind === "psiphon") return xf.psiphon_region.value ? "سایفون " + country(xf.psiphon_region.value) : "سایفون";
-  return { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: "IPv4 سرور", direct6: "IPv6 سرور", ssh: "SSH" }[kind] || "";
+  if (kind === "psiphon") return xf.psiphon_region.value ? i18n("سایفون ","Psiphon ") + country(xf.psiphon_region.value) : i18n("سایفون","Psiphon");
+  return { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: i18n("IPv4 سرور","Server IPv4"), direct6: i18n("IPv6 سرور","Server IPv6"), ssh: "SSH" }[kind] || "";
 }
 function autoNames() {
-  return ["WARP", "SOCKS5", "HTTP", "IPv4 سرور", "IPv6 سرور", "SSH", "سایفون",
+  return ["WARP", "SOCKS5", "HTTP", i18n("IPv4 سرور","Server IPv4"), i18n("IPv6 سرور","Server IPv6"), "SSH", i18n("سایفون","Psiphon"),
     ...Array.from(xf.hola_region.options, o=>"Hola "+country(o.value)),
-    ...Object.values(OPERA_WORD).map((r) => "Opera " + r), ...(S ? S.choices.psiphon : []).filter(Boolean).map((c) => "سایفون " + country(c))];
+    ...Object.values(OPERA_WORD).map((r) => "Opera " + r), ...(S ? S.choices.psiphon : []).filter(Boolean).map((c) => i18n("سایفون ","Psiphon ") + country(c))];
 }
 function fillCountries() {
   const sel = xf.psiphon_region;
   if (sel.options.length || !S) return;
   for (const cc of "DE NL US GB FR AT AU BE BG BR CA CH CL CO CZ DK ES FI GR HK HR HU ID IE IL IN IS IT JP KR MX NO NZ PL RO RU SE SG SK TR AR".split(" ")) xf.hola_region.append(h("option",{value:cc},country(cc)+" · "+cc));
-  for (const cc of S.choices.psiphon) sel.append(h("option", { value: cc }, cc ? country(cc) + "  " + cc : "بهترین کشور (خودش انتخاب می‌کند)"));
+  for (const cc of S.choices.psiphon) sel.append(h("option", { value: cc }, cc ? country(cc) + "  " + cc : i18n("بهترین کشور (خودش انتخاب می‌کند)","Best region (automatic)")));
 }
 function openExit(x) {
   exitSession++;
   editing = x || null;
   xf.reset();
   $("#exit-error").textContent = "";
-  $("#exit-dialog-title").textContent = x ? "ویرایش " + x.name : "افزودن خروجی";
-  $("#exit-save").textContent = x ? "ذخیره" : "افزودن";
+  $("#exit-dialog-title").textContent = x ? i18n("ویرایش ","Edit ") + x.name : i18n("افزودن خروجی","Add exit");
+  $("#exit-save").textContent = x ? i18n("ذخیره","Save") : i18n("افزودن","Add");
   $("#kind-field").hidden = !!x;
   $("#manual-exits").open=false;
   $("#addon-message").textContent="";
@@ -1405,9 +1612,9 @@ function openExit(x) {
     if (x.kind === "opera") xf.opera_region.value = x.region || "EU";
     if (x.kind === "psiphon") xf.psiphon_region.value = x.region || "";
     if (x.kind === "hola") xf.hola_region.value = x.region || "DE";
-    if (x.has_pass) xf.pass.placeholder = "بدون تغییر";
-    if (x.license) xf.license.placeholder = "بدون تغییر";
-    if (x.has_key) xf.key.placeholder = "کلید فعلی می‌ماند؛ برای عوض کردن، کلید تازه را بچسبانید";
+    if (x.has_pass) xf.pass.placeholder = i18n("بدون تغییر","Unchanged");
+    if (x.license) xf.license.placeholder = i18n("بدون تغییر","Unchanged");
+    if (x.has_key) xf.key.placeholder = i18n("کلید فعلی می‌ماند؛ برای عوض کردن، کلید تازه را بچسبانید","Leave blank to keep the current key");
   }
   syncKind();
   dlg.showModal();
@@ -1418,6 +1625,7 @@ xf.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const kind = editing?.kind || xf.querySelector("[name=kind]:checked").value;
   const body = { kind, name: xf.name.value.trim() };
+  if(editing?.originalName && body.name===editing.name)body.name=editing.originalName;
   if (kind === "socks5" || kind === "http" || kind === "ssh") {
     body.address = xf.address.value.trim();
     body.user = xf.user.value.trim();
@@ -1434,7 +1642,7 @@ xf.addEventListener("submit", async (ev) => {
     if (editing) await api("PUT", "exits/" + editing.id, body);
     else await api("POST", "exits", body);
     dlg.close();
-    toast(editing ? "ذخیره شد" : "اضافه شد؛ تستش شروع شد");
+    toast(editing ? i18n("ذخیره شد","Saved") : i18n("اضافه شد؛ تستش شروع شد","Added. Testing now."));
     await refresh(true);
     poll();
   } catch (e) {

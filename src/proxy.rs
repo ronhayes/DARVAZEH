@@ -26,6 +26,7 @@ pub struct Group {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     pub count: Arc<AtomicUsize>,
 }
+pub(crate) struct BoundPorts(Vec<(TcpListener, Port)>);
 struct Session(Arc<AtomicUsize>);
 impl Drop for Session {
     fn drop(&mut self) {
@@ -34,6 +35,12 @@ impl Drop for Session {
 }
 impl Group {
     pub async fn restart(&mut self, c: &Config, e: Arc<Engine>) -> io::Result<()> {
+        let ports = self.bind(c).await?;
+        self.serve(ports, e);
+        Ok(())
+    }
+
+    pub(crate) async fn bind(&mut self, c: &Config) -> io::Result<BoundPorts> {
         for task in self.tasks.drain(..) {
             task.abort();
             let _ = task.await;
@@ -58,7 +65,11 @@ impl Group {
                 },
             ));
         }
-        for (l, p) in bound {
+        Ok(BoundPorts(bound))
+    }
+
+    pub(crate) fn serve(&mut self, ports: BoundPorts, e: Arc<Engine>) {
+        for (l, p) in ports.0 {
             let (e, n) = (e.clone(), self.count.clone());
             self.tasks.push(tokio::spawn(async move {
                 loop {
@@ -75,7 +86,6 @@ impl Group {
                 }
             }));
         }
-        Ok(())
     }
 }
 fn bad() -> io::Error {

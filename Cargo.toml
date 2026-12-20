@@ -1,6 +1,6 @@
 [package]
 name = "darvazeh"
-version = "1.1.0"
+version = "1.1.2"
 edition = "2021"
 rust-version = "1.85"
 description = "DARVAZEH: free exits (WARP, the server's own IPv4/IPv6, any proxy) for AI services"

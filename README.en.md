@@ -1,0 +1,82 @@
+<p align="center"><a href="README.md">فارسی</a> · <strong>English</strong></p>
+<p align="center"><img src="assets/static/shahrah.svg" width="680" alt="A caravan passing through the gate at sunrise"></p>
+
+# DARVAZEH
+
+**One proxy address, a different route for each service.** DARVAZEH runs on your Linux server and checks which exits can reach each site. For example, you can route ChatGPT through WARP, keep IPv6 as its backup and leave other traffic on the server’s usual route.
+
+[English guide](https://ronhayes.github.io/DARVAZEH/en.html#guide) · [Releases](https://github.com/ronhayes/DARVAZEH/releases/latest) · [Issues](https://github.com/ronhayes/DARVAZEH/issues)
+
+## Install
+
+Use Ubuntu or Debian on **Linux amd64** with `systemd` and `sudo`. Review [install.sh](install.sh) before running it.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/main/install.sh -o install.sh &&
+sudo bash install.sh
+```
+
+The installer checks the release binary against SHA256SUMS, starts the service and prints the panel URL, username, initial password and proxy port.
+
+1. Restrict the panel port to your IP in the firewall. Replace only `127.0.0.1` in the HTTPS URL with the server address. Keep the random port and path.
+2. Verify the self-signed certificate over trusted SSH before accepting it:
+   ```bash
+   sudo openssl x509 -in /etc/darvazeh/panel.crt -noout -fingerprint -sha256
+   ```
+3. Change the initial password under Settings → Panel security. Use the language button to switch between English and Persian on builds that include it.
+4. Choose a service in Route tests, order its exits and save. Use the **proxy** port from Connect in your application.
+
+## Routes and exits
+
+A fresh install has WARP and the server’s IPv4 and IPv6 exits. Built-in WARP leaves the system default route alone. Other options require explicit setup: Psiphon, Opera, [hola-proxy](https://github.com/snawoot-proxies-forks/hola-proxy), SSH, SOCKS5 and HTTP CONNECT. Enable or install a provider first, then add the exit. Availability depends on the provider.
+
+| Mode | How it works |
+| --- | --- |
+| Automatic | Keeps a working route and can prefer the previous country when switching. |
+| Pinned | Uses one selected exit. |
+| Priority list | Uses the first healthy listed exit and returns to higher priorities after a successful check. Blocks matching connections if none are healthy. |
+
+ChatGPT, Claude, Gemini, Copilot, Perplexity, Grok, YouTube and Instagram have presets. Add other services with their login and API domains. Only traffic sent to the proxy is covered. Use `socks5h` so the proxy receives the hostname.
+
+```bash
+curl --max-time 15 -I --proxy socks5h://127.0.0.1:PORT https://example.com
+curl --max-time 15 -I --proxy http://127.0.0.1:PORT https://example.com
+```
+
+Replace `PORT` with the proxy port. It listens locally by default. For remote access use a private network or an SSH tunnel. SOCKS5 UDP is supported on direct, IPv4, IPv6 and WARP paths.
+
+## Panel guide
+
+- **Dashboard and Events:** check exit IPs, country, latency, service availability and reasons for changes.
+- **Live monitoring:** inspect CPU, memory, disk, traffic history and active connections on supported builds.
+- **Routing:** choose the incoming port, add `example.com`, TCP, port `443`, target WARP. Compare the draft with the saved route before applying it. Batch tests accept up to 30 destinations. Test the actual site separately.
+- **Rule order:** private network protection comes first. A fixed listener skips ordinary rules and can conflict with service priorities. On routed ports the first matching block rule takes effect if it is the first match. Otherwise service priorities and pins precede ordinary manual rules, automatic service routes, categories and the default route.
+- **Advanced rules:** filter by domain, regex, IP, CIDR, port range, TCP, UDP or BitTorrent handshake. Import and export JSON, inspect per-rule traffic and configure DNS, GeoIP and GeoSite.
+- **Xray / 3x-ui:** back up Xray, add the generated outbound without replacing the default, and put the domain rule after API and protection rules but before general rules. Check HTTP/TLS sniffing if the inbound receives only IPs. Validate and restart Xray. Generated JSON may contain credentials.
+
+## Administration
+
+| Command | Action |
+| --- | --- |
+| `sudo darvazeh` | Interactive menu |
+| `darvazeh version` | Installed version |
+| `sudo darvazeh info` | Panel URL and proxy port |
+| `sudo darvazeh status` | JSON status |
+| `sudo darvazeh logs` | Follow logs; Ctrl+C exits |
+| `sudo darvazeh password` | Generate a password and restart |
+| `sudo darvazeh start` / `stop` / `restart` | Control the service |
+
+Back up `/etc/darvazeh` securely before upgrading. Use Settings → Updates or rerun the installer. Keep passwords, private keys, panel URLs and configuration files out of bug reports.
+
+### Build from source
+
+Install Git, `build-essential` and a current stable Rust toolchain with Cargo.
+
+```bash
+git clone --depth 1 --branch v1.1.2 https://github.com/ronhayes/DARVAZEH.git &&
+cd DARVAZEH &&
+DARVAZEH_VERSION=v1.1.2 cargo build --release --locked &&
+sudo bash install.sh --binary ./target/release/darvazeh
+```
+
+Based on NeoExit 1.1.0 by NeoAurora. [MIT license](LICENSE) · [Brand notices](assets/static/brands/NOTICE.txt)

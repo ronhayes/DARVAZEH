@@ -32,16 +32,16 @@ function serviceRoutes(){
       const l=liveSvc(sv.id),x=exitOf(l.exit);
       return h("div",{class:"path-record"},
         h("div",{class:"path-brand"},serviceLogo(sv),h("div",{},h("bdi",{},sv.name),h("small",{},ltr(sv.domains[0])))),
-        h("span",{class:"path-link","data-ok":String(l.state==="ok")},l.reason||"در حال بررسی"),
-        h("div",{class:"path-brand"},x?gatewayLogo(x.kind):null,h("div",{},h("bdi",{},x?.name||"بدون مسیر"),
-          l.state==="ok"?measuredIP(l.exit):h("small",{},stateWord(sv.id,l.state)||"نامشخص"))),
-        netButton("تنظیم اولویت",()=>openPriority(sv)));
-    }):netNote("سرویسی روشن نیست."));
+        h("span",{class:"path-link","data-ok":String(l.state==="ok")},l.reason||i18n("در حال بررسی","Checking")),
+        h("div",{class:"path-brand"},x?gatewayLogo(x.kind):null,h("div",{},h("bdi",{},x?.name||i18n("بدون مسیر","No route")),
+          l.state==="ok"?measuredIP(l.exit):h("small",{},stateWord(sv.id,l.state)||i18n("نامشخص","Unknown")))),
+        netButton(i18n("تنظیم اولویت","Set priority"),()=>openPriority(sv)));
+    }):netNote(i18n("سرویسی روشن نیست.","No services enabled.")));
   }
   refresh();
-  return {node:netCard("مسیرهای فعال سرویس‌ها",
-    netNote("انتخاب سراسری سرویس‌ها پیش از اعمال قوانین پورت. تغییر اولویت از همین بخش بلافاصله ذخیره می‌شود."),rows,
-    netButton("مدیریت همهٔ سرویس‌ها",()=>location.hash="#services")),refresh};
+  return {node:netCard(i18n("مسیرهای فعال سرویس‌ها","Active service routes"),
+    netNote(i18n("انتخاب سراسری سرویس‌ها پیش از اعمال قوانین پورت. تغییر اولویت از همین بخش بلافاصله ذخیره می‌شود.","Global service choices before port rules. Priority changes here are saved immediately.")),rows,
+    netButton(i18n("مدیریت همهٔ سرویس‌ها","Manage all services"),()=>location.hash="#services")),refresh};
 }
 
 function batchTester(id,profile){
@@ -51,10 +51,10 @@ function batchTester(id,profile){
   const output=netOutput();
   let serial=0;
   function invalidate(){serial++;run.disabled=false;output.replaceChildren();}
-  const run=netButton("بررسی گروهی",async()=>{
+  const run=netButton(i18n("بررسی گروهی","Run batch test"),async()=>{
     const hosts=[...new Set(input.value.split(/\s+/).filter(Boolean))];
     if(!hosts.length || hosts.length>30 || !Number.isInteger(+port.value) || +port.value<1 || +port.value>65535){
-      output.textContent="۱ تا ۳۰ مقصد و پورت بین ۱ و ۶۵۵۳۵ وارد کنید.";
+      output.textContent=i18n("۱ تا ۳۰ مقصد و پورت بین ۱ و ۶۵۵۳۵ وارد کنید.","Enter 1\u201330 destinations and a port from 1 to 65535.");
       return;
     }
     const token=++serial;
@@ -65,28 +65,28 @@ function batchTester(id,profile){
     let changed=0,failed=0;
     for(const [i,host] of hosts.entries()){
       if(token!==serial || !output.isConnected)return;
-      progress.textContent=`بررسی ${fa(i+1)} از ${fa(hosts.length)}`;
+      progress.textContent=i18n(`بررسی ${fa(i+1)} از ${fa(hosts.length)}`,`Checking ${fa(i+1)} of ${fa(hosts.length)}`);
       const q={Listener:id,Host:host,Network:protocol.value,Port:+port.value};
       const row=h("div",{},ltr(host));
       try{
         const [a,b]=await Promise.all([api("POST","routing/test",q),api("POST","routing/preview",{...q,Profile:profile})]);
         if(a.Target!==b.Target){changed++;row.className="changed";}
-        row.append(h("span",{},"فعلی: ",routeName(a.Target)),h("b",{},"پیشنهادی: ",routeName(b.Target)),
-          h("small",{},b.Index?`قانون ${fa(b.Index)} · `:"",b.Reason));
+        row.append(h("span",{},i18n("فعلی: ","Current: "),routeName(a.Target)),h("b",{},i18n("پیشنهادی: ","Proposed: "),routeName(b.Target)),
+          h("small",{},b.Index?i18n(`قانون ${fa(b.Index)} · `,`Rule ${fa(b.Index)} · `):"",b.Reason));
       }catch(e){failed++;row.append(h("span",{class:"bad"},e.message));}
       list.append(row);
     }
     if(token===serial){
-      progress.textContent=`${fa(hosts.length)} مقصد · ${fa(changed)} تغییر خروجی · ${fa(failed)} خطا`;
+      progress.textContent=i18n(`${fa(hosts.length)} مقصد · ${fa(changed)} تغییر خروجی · ${fa(failed)} خطا`,`${fa(hosts.length)} destinations · ${fa(changed)} exit changes · ${fa(failed)} errors`);
       run.disabled=false;
     }
   },true);
-  const populate=netButton("درج سرویس‌های روشن",()=>{
+  const populate=netButton(i18n("درج سرویس‌های روشن","Insert enabled services"),()=>{
     input.value=S.services.filter(sv=>sv.enabled).map(sv=>sv.domains[0]).slice(0,30).join("\n");
     invalidate();
   });
-  const node=netCard("آزمایش گروهی",netField("دامنه یا IP · حداکثر ۳۰ مقصد با DNS ذخیره‌شده",input),
-    h("div",{class:"row2"},netField("شبکه",protocol),netField("پورت",port)),netRow(run,populate),output);
+  const node=netCard(i18n("آزمایش گروهی","Batch test"),netField(i18n("دامنه یا IP · حداکثر ۳۰ مقصد با DNS ذخیره‌شده","Domain or IP \u00b7 up to 30 destinations using saved DNS"),input),
+    h("div",{class:"row2"},netField(i18n("شبکه","Network"),protocol),netField(i18n("پورت","Port"),port)),netRow(run,populate),output);
   node.oninput=invalidate;
   return {node,invalidate};
 }
@@ -102,26 +102,26 @@ function routeMeters(id,initial){
     fill(body,rules.length?rules.map((r,i)=>{
       const m=stats[i]||{Connections:0,Bytes:0};
       return h("div",{},h("b",{},fa(i+1)+". "+r.Name),h("span",{},routeName(r.Target)),
-        h("span",{},fa(m.Connections)+" اتصال"),h("span",{},fa(m.Bytes)+" بایت"),
-        h("progress",{max,value:m.Bytes,"aria-label":"حجم نسبی "+r.Name}));
-    }):netNote("هنوز قانونی برای این پورت ذخیره نشده است."));
+        h("span",{},fa(m.Connections)+i18n(" اتصال"," connections")),h("span",{},fa(m.Bytes)+i18n(" بایت"," bytes")),
+        h("progress",{max,value:m.Bytes,"aria-label":i18n("حجم نسبی ","Relative volume ")+r.Name}));
+    }):netNote(i18n("هنوز قانونی برای این پورت ذخیره نشده است.","No saved rules for this port.")));
   }
   async function refresh(){
     if(busy)return;
     busy=true;
-    try{draw(await api("GET","routing"));status.textContent="به‌روزرسانی: "+new Date().toLocaleTimeString("fa-IR");}
+    try{draw(await api("GET","routing"));status.textContent=i18n("به‌روزرسانی: ","Updated: ")+new Date().toLocaleTimeString(LOCALE);}
     catch(e){status.textContent=e.message;}
     finally{busy=false;}
   }
   draw(initial);
-  return {node:netCard("ترافیک قوانین ذخیره‌شده",netNote("اتصال‌ها و حجم عبوری هر قانون از شروع برنامه، به تفکیک پورت. طول هر نوار نسبت به پرمصرف‌ترین قانون است."),
-    body,netRow(netButton("تازه‌سازی",refresh),status)),refresh};
+  return {node:netCard(i18n("ترافیک قوانین ذخیره‌شده","Traffic by saved rule"),netNote(i18n("اتصال‌ها و حجم عبوری هر قانون از شروع برنامه، به تفکیک پورت. طول هر نوار نسبت به پرمصرف‌ترین قانون است.","Connections and volume per rule since startup. Bars are relative to the busiest rule on this port.")),
+    body,netRow(netButton(i18n("تازه‌سازی","Refresh"),refresh),status)),refresh};
 }
 
 function ruleFiles(profile,redraw){
   const output=netOutput();
   const file=h("input",{type:"file",accept:".json,application/json",hidden:true});
-  const download=netButton("دریافت JSON",()=>{
+  const download=netButton(i18n("دریافت JSON","Download JSON"),()=>{
     const link=h("a",{download:"darvazeh-rules.json",href:URL.createObjectURL(new Blob(
       [JSON.stringify(profile.Rules,null,2)],{type:"application/json"}))});
     link.click();
@@ -131,22 +131,22 @@ function ruleFiles(profile,redraw){
     const source=file.files[0];file.value="";
     if(!source)return;
     try{
-      if(source.size>256*1024)throw Error("حجم فایل بیش از ۲۵۶ کیلوبایت است.");
+      if(source.size>256*1024)throw Error(i18n("حجم فایل بیش از ۲۵۶ کیلوبایت است.","File exceeds 256 KB."));
       const items=JSON.parse(await source.text());
       const fields=["Name","Domains","IPs","Ports","Target","Network","Disabled","Torrent"];
       const invalid=r=>!r || typeof r!=="object" || !r.Name || !r.Target ||
         Object.entries(r).some(([key,v])=>!fields.includes(key)||typeof v!==(["Disabled","Torrent"].includes(key)?"boolean":"string")) ||
         !targets().some(([id])=>id===r.Target) || !["","tcp","udp"].includes(r.Network??"");
       if(!Array.isArray(items)||!items.length||items.length>300||items.some(invalid))
-        throw Error("ساختار قوانین یا شناسهٔ خروجی معتبر نیست. حداکثر ۳۰۰ قانون مجاز است.");
-      if(!confirm(`${fa(items.length)} قانون به انتهای پیش‌نویس اضافه شود؟`))return;
+        throw Error(i18n("ساختار قوانین یا شناسهٔ خروجی معتبر نیست. حداکثر ۳۰۰ قانون مجاز است.","Invalid rules or exit ID. Maximum 300 rules."));
+      if(!confirm(i18n(`${fa(items.length)} قانون به انتهای پیش‌نویس اضافه شود؟`,`Append ${fa(items.length)} rules to the draft?`)))return;
       profile.Rules.push(...items);
       redraw();
-      output.textContent="قوانین به پیش‌نویس اضافه شدند. پیش از اعمال، مسیرها را بررسی کنید.";
+      output.textContent=i18n("قوانین به پیش‌نویس اضافه شدند. پیش از اعمال، مسیرها را بررسی کنید.","Rules added to draft. Check routes before applying.");
       output.dispatchEvent(new Event("rulesimported",{bubbles:true}));
-    }catch(e){output.textContent=e instanceof SyntaxError?"فایل JSON معتبر نیست.":e.message;}
+    }catch(e){output.textContent=e instanceof SyntaxError?i18n("فایل JSON معتبر نیست.","Invalid JSON file."):e.message;}
   };
-  return h("details",{class:"net-detail"},h("summary",{},"ورود و خروج قوانین"),
-    netNote("فقط قوانین دستی همین پورت منتقل می‌شوند. فایل شامل رمزها، DNS و تنظیمات پروکسی نیست."),
-    netRow(download,netButton("افزودن از فایل",()=>file.click()),file),output);
+  return h("details",{class:"net-detail"},h("summary",{},i18n("ورود و خروج قوانین","Import and export rules")),
+    netNote(i18n("فقط قوانین دستی همین پورت منتقل می‌شوند. فایل شامل رمزها، DNS و تنظیمات پروکسی نیست.","Only manual rules for this port are transferred. Passwords, DNS and proxy settings are excluded.")),
+    netRow(download,netButton(i18n("افزودن از فایل","Add from file"),()=>file.click()),file),output);
 }

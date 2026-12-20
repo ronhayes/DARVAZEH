@@ -4,10 +4,12 @@ mod config;
 mod engine;
 mod exit;
 mod httpc;
+mod observe;
 mod opera;
 mod policy;
 mod proxy;
 mod psiphon;
+mod shell;
 mod stream;
 mod warp;
 
@@ -28,27 +30,9 @@ async fn main() -> Result<()> {
     let socket = flag("-socket").unwrap_or("/run/darvazeh/api.sock");
     let plain = args.iter().any(|v| v == "-http");
     let path = Path::new(dir).join("config.json");
-    let cmd = if let Some(cmd) = args.get(1) {
-        cmd.as_str()
-    } else {
-        let menu = [
-            "info", "status", "password", "start", "stop", "restart", "logs", "version",
-        ];
-        for (i, k) in menu.iter().enumerate() {
-            println!("{} · {k}", i + 1)
-        }
-        let mut s = String::new();
-        std::io::stdin().read_line(&mut s)?;
-        menu.get(
-            s.trim()
-                .parse::<usize>()?
-                .checked_sub(1)
-                .ok_or(anyhow!("invalid option"))?,
-        )
-        .copied()
-        .ok_or(anyhow!("invalid option"))?
-    };
+    let cmd = args.get(1).map(String::as_str).unwrap_or("menu");
     match cmd {
+        "menu" => return shell::menu(dir, socket, plain, flag("-unit")).await,
         "version" | "--version" => {
             println!("{VERSION}");
             return Ok(());
@@ -68,18 +52,7 @@ async fn main() -> Result<()> {
         }
         #[cfg(unix)]
         "status" => {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut s = tokio::net::UnixStream::connect(socket).await?;
-            s.write_all(b"GET /v1/status HTTP/1.0\r\nHost: localhost\r\n\r\n")
-                .await?;
-            let mut body = String::new();
-            tokio::time::timeout(Duration::from_secs(7), s.read_to_string(&mut body)).await??;
-            println!(
-                "{}",
-                body.split_once("\r\n\r\n")
-                    .ok_or(anyhow!("bad response"))?
-                    .1
-            );
+            println!("{}", shell::status(socket).await?);
             return Ok(());
         }
         _ => (),
@@ -145,7 +118,7 @@ async fn main() -> Result<()> {
         !c.panel.key.is_empty() && !c.panel.path.is_empty(),
         "invalid panel configuration"
     );
-    let listener = tokio::net::TcpListener::bind((
+    let mut listener = tokio::net::TcpListener::bind((
         if plain { "127.0.0.1" } else { "0.0.0.0" },
         c.panel.port as u16,
     ))
@@ -159,12 +132,14 @@ async fn main() -> Result<()> {
     let eng = engine::Engine::new(store.clone(), dir);
     let mut group = proxy::Group::default();
     group.restart(&c, eng.clone()).await?;
-    let router = web::App::router(store, eng.clone(), group);
+    let (ports, mut changes) = tokio::sync::mpsc::channel(1);
+    let router = web::App::router(store.clone(), eng.clone(), group, ports);
     #[cfg(unix)]
     local(socket, router.clone())?;
     #[cfg(not(unix))]
     let _ = socket;
     let worker = tokio::spawn(eng.clone().run());
+    let monitor = tokio::spawn(eng.monitor.clone().run());
     println!("DARVAZEH {VERSION} · {}", listener.local_addr()?);
     let shutdown = async {
         #[cfg(unix)]
@@ -178,7 +153,36 @@ async fn main() -> Result<()> {
     };
     tokio::pin!(shutdown);
     loop {
-        let (s, peer) = tokio::select! {_=&mut shutdown=>break,r=listener.accept()=>r?};
+        let (s, peer) = tokio::select! {
+            _ = &mut shutdown => break,
+            Some(web::AddressChange { previous, port, path, reply }) = changes.recv() => {
+                let result = async {
+                    let mut addr = listener.local_addr().map_err(|e| e.to_string())?;
+                    // Keep the current socket open until the replacement is bound and saved.
+                    let next = if addr.port() == port {
+                        None
+                    } else {
+                        addr.set_port(port);
+                        Some(tokio::net::TcpListener::bind(addr).await
+                            .map_err(|_| "پورت در دسترس نیست؛ نشانی قبلی حفظ شد.".to_string())?)
+                    };
+                    store.update(|c| {
+                        if c.panel != previous {
+                            return Err("تنظیمات پنل تغییر کرد. صفحه را تازه کنید.".into());
+                        }
+                        c.panel.port = i64::from(port);
+                        c.panel.path = path;
+                        c.panel.key = config::random_string(32);
+                        Ok(())
+                    })?;
+                    if let Some(next) = next { listener = next; }
+                    Ok(())
+                }.await;
+                let _ = reply.send(result);
+                continue;
+            }
+            r = listener.accept() => r?,
+        };
         let app = router
             .clone()
             .layer(axum::Extension(web::Peer(peer.ip(), tls.is_some(), false)));
@@ -195,7 +199,9 @@ async fn main() -> Result<()> {
         });
     }
     worker.abort();
+    monitor.abort();
     eng.close();
+    eng.monitor.flush();
     Ok(())
 }
 async fn serve(

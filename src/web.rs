@@ -28,7 +28,14 @@ use tokio::sync::Mutex;
 #[derive(rust_embed::RustEmbed)]
 #[folder = "assets/static/"]
 struct Assets;
+pub struct AddressChange {
+    pub previous: config::Panel,
+    pub port: u16,
+    pub path: String,
+    pub reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
 pub struct App {
+    ports: tokio::sync::mpsc::Sender<AddressChange>,
     store: Arc<Store>,
     eng: Arc<Engine>,
     group: Mutex<Group>,
@@ -38,8 +45,10 @@ pub struct App {
 #[derive(Clone, Copy)]
 pub struct Peer(pub IpAddr, pub bool, pub bool);
 impl App {
-    pub fn router(store: Arc<Store>, eng: Arc<Engine>, group: Group) -> Router {
+    pub fn router(store: Arc<Store>, eng: Arc<Engine>, group: Group,
+                  ports: tokio::sync::mpsc::Sender<AddressChange>) -> Router {
         Router::new().fallback(handle).with_state(Arc::new(Self {
+            ports,
             store,
             eng,
             count: group.count.clone(),
@@ -47,8 +56,44 @@ impl App {
             fails: Mutex::default(),
         }))
     }
+    fn rename(&self, previous: &config::Panel, raw: &str) -> Response {
+        match self.store.update(|c| {
+            let user = config::Panel::username(raw)?;
+            if &c.panel != previous || user == previous.user {
+                return Err("نام کاربری تازه‌ای وارد کنید یا صفحه را تازه کنید.".into());
+            }
+            c.panel.user = user.into();
+            c.panel.key = config::random_string(32);
+            Ok(())
+        }) {
+            Ok(()) => Json(json!({"ok":true})).into_response(),
+            Err(message) => error(400, &message),
+        }
+    }
+
+    async fn change_address(&self, panel: &config::Panel, port: u16, path: &str) -> Response {
+        let path = match config::Panel::normalize_path(path) {
+            Ok(path) => path,
+            Err(message) => return error(400, &message),
+        };
+        if port == 0 || (i64::from(port) == panel.port && path == panel.path) {
+            return error(400, "پورت یا مسیر جدید را وارد کنید.");
+        }
+        let _guard = self.group.lock().await;
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let change = AddressChange { previous:panel.clone(), port, path:path.clone(), reply };
+        if self.ports.send(change).await.is_err() {
+            return error(503, "Panel unavailable");
+        }
+        match rx.await {
+            Ok(Ok(())) => ([("cache-control","no-store")],Json(json!({"port":port,"path":path}))).into_response(),
+            Ok(Err(message)) => error(400, &message),
+            Err(_) => error(503, "Panel unavailable"),
+        }
+    }
+
     fn state(&self, c: &Config) -> Value {
-        let exits:Vec<_>=c.exits.iter().map(|x|json!({"id":x.id,"kind":x.kind,"name":x.name,"enabled":x.enabled,"address":x.address,"user":x.user,"region":x.region,"has_pass":!x.pass.is_empty(),"has_key":!x.key.is_empty(),"license":!x.license.is_empty(),"plus":x.account.as_ref().is_some_and(|a|a.plus)})).collect();
+        let exits:Vec<_>=c.exits.iter().map(|x|json!({"id":x.id,"kind":x.kind,"name":x.name,"enabled":x.enabled,"recover_ip":x.recover_ip,"address":x.address,"user":x.user,"region":x.region,"has_pass":!x.pass.is_empty(),"has_key":!x.key.is_empty(),"license":!x.license.is_empty(),"plus":x.account.as_ref().is_some_and(|a|a.plus)})).collect();
         let mut server = json!({"address":"127.0.0.1","port":c.proxy.port});
         if !c.proxy.user.is_empty() {
             server["users"] = json!([{"user":c.proxy.user,"pass":c.proxy.pass}])
@@ -61,6 +106,8 @@ impl App {
             .collect();
         let exists = |s: &str| std::path::Path::new(s).exists();
         json!({"version":crate::VERSION,"update":update_status(),"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
+        "resources":self.eng.monitor.resources(),
+        "panel_address":{"port":c.panel.port,"path":c.panel.path},
         "live":self.eng.snapshot(),"conns":self.count.load(Ordering::Relaxed),
         "host":{"hostname":std::env::var("COMPUTERNAME").or_else(|_|std::fs::read_to_string("/etc/hostname")).unwrap_or_default().trim(),"xui":exists("/usr/local/x-ui")||exists("/etc/x-ui/x-ui.db"),"neotunnel":exists("/etc/neotunnel")||exists("/usr/local/bin/neotunnel")},
         "snippet":{"outbound":{"tag":"darvazeh","protocol":"socks","settings":{"servers":[server]}},"rule":{"type":"field","outboundTag":"darvazeh","domain":domains}},
@@ -70,7 +117,7 @@ impl App {
             "hola":crate::addons::ready(self.eng.data_dir(),c,config::HOLA)
         },
         "choices":{"opera":crate::opera::REGIONS,"psiphon":crate::psiphon::COUNTRIES},
-        "settings":{"check_minutes":c.check_minutes,"same_country":c.same_country,"auto_rotate":c.auto_rotate,"rotate_hourly":c.rotate_hourly,"other":c.other}})
+        "settings":{"smart":c.smart,"check_minutes":c.check_minutes,"same_country":c.same_country,"auto_rotate":c.auto_rotate,"rotate_hourly":c.rotate_hourly,"other":c.other}})
     }
     fn network(&self, c: &Config) -> Value {
         let mut t = json!({"":self.eng.traffic("",&c.network.main.rules)});
@@ -127,6 +174,36 @@ async fn handle(
     if local && path == "status" {
         return Json(a.status(&c)).into_response();
     }
+    // Passwordless administration is restricted to the private Unix socket.
+    if local && method == Method::POST && path == "admin/reset-password" {
+        let password = config::random_string(18);
+        if let Err(message) = a.store.update(|cfg| {
+            cfg.panel.set_password(&password);
+            cfg.panel.key = config::random_string(32);
+            Ok(())
+        }) {
+            return error(400, &message);
+        }
+        return ([("cache-control","no-store")], Json(json!({"password":password}))).into_response();
+    }
+    if local && method == Method::POST && path == "admin/port" {
+        let Ok(port) = serde_json::from_slice::<u16>(&body) else {
+            return error(400, "Invalid port");
+        };
+        return a.change_address(panel, port, &panel.path).await;
+    }
+    if local && method == Method::POST && path == "admin/username" {
+        let Ok(user) = serde_json::from_slice::<String>(&body) else {
+            return error(400, "Invalid username");
+        };
+        return a.rename(panel, &user);
+    }
+    if local && method == Method::POST && path == "admin/path" {
+        let Ok(next) = serde_json::from_slice::<String>(&body) else {
+            return error(400, "Invalid panel path");
+        };
+        return a.change_address(panel, panel.port as u16, &next).await;
+    }
     if local && path == "check" && method == Method::POST {
         a.eng.check_now();
         return Json(json!({"ok":true})).into_response();
@@ -171,7 +248,7 @@ async fn handle(
             .into_response();
     };
     let now = chrono::Utc::now().timestamp();
-    let input: Value = if body.is_empty() {
+    let mut input: Value = if body.is_empty() {
         json!({})
     } else {
         match serde_json::from_slice(&body) {
@@ -179,9 +256,23 @@ async fn handle(
             Err(_) => return error(400, "درخواست نامعتبر"),
         }
     };
-    if method == Method::POST && matches!(api, "login" | "logout") {
+    let session_action = method == Method::POST && matches!(api, "login" | "logout");
+    if !local && !session_action {
+        let token = h.get("cookie").and_then(|x| x.to_str().ok())
+            .and_then(|s| s.split(';').find_map(|t| t.trim().strip_prefix("darvazeh=")))
+            .unwrap_or("");
+        let exp = token.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if exp < now || !bool::from(token.as_bytes().ct_eq(sign(&panel.key, exp).as_bytes())) {
+            return error(401, "وارد نشده‌اید");
+        }
+        if method != Method::GET && !h.get("x-darvazeh").is_some_and(|v| v == "1") {
+            return error(403, "bad request origin");
+        }
+    }
+    let reauth = method == Method::POST && matches!(api, "backup" | "restore" | "panel-address" | "username");
+    if session_action || reauth {
         let mut cookie = format!("darvazeh=; Max-Age=0; Path={base}; HttpOnly; SameSite=Strict");
-        if api == "login" {
+        if api == "login" || reauth {
             let mut fails = a.fails.lock().await;
             fails.retain(|_, f| {
                 f.retain(|t| *t > now - 900);
@@ -194,11 +285,43 @@ async fn handle(
                     "تلاش‌های ناموفق زیاد بود؛ ۱۵ دقیقه‌ی دیگر دوباره امتحان کنید",
                 );
             }
-            if !panel.check_password(text(&input, "user"), text(&input, "pass")) {
+            let user = if reauth { panel.user.as_str() } else { text(&input, "user") };
+            if !panel.check_password(user, text(&input, "pass")) {
                 list.push(now);
                 drop(fails);
                 tokio::time::sleep(Duration::from_millis(700)).await;
-                return error(401, "نام کاربری یا رمز درست نیست");
+                return error(if reauth { 403 } else { 401 }, "نام کاربری یا رمز درست نیست");
+            }
+            drop(fails);
+            if api == "username" {
+                return a.rename(panel, text(&input, "user"));
+            }
+            if api == "panel-address" {
+                let Some(port) = input["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else {
+                    return error(400, "پورت معتبر وارد کنید.");
+                };
+                return a.change_address(panel, port, text(&input, "path")).await;
+            }
+            if api == "restore" {
+                let config = input["config"].take();
+                // Complete the transaction even if the browser disconnects.
+                return match tokio::spawn(async move { a.restore(c, config).await }).await {
+                    Ok(Ok(())) => Json(json!({"ok":true})).into_response(),
+                    Ok(Err(message)) => error(400, &message),
+                    Err(_) => error(500, "بازیابی انجام نشد؛ وضعیت سرور را بررسی کنید."),
+                };
+            }
+            if api == "backup" {
+                let Ok(bytes) = serde_json::to_vec_pretty(&c) else {
+                    return error(500, "ساخت فایل پشتیبان ناموفق بود");
+                };
+                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+                return ([
+                    ("content-type", "application/json".to_owned()),
+                    ("content-disposition", format!("attachment; filename=darvazeh-config-{stamp}.json")),
+                    ("cache-control", "private, no-store".to_owned()),
+                    ("x-content-type-options", "nosniff".to_owned()),
+                ], bytes).into_response();
             }
             cookie = format!(
                 "darvazeh={}; Max-Age=604800; Path={base}; HttpOnly; SameSite=Strict",
@@ -209,27 +332,6 @@ async fn handle(
             cookie.push_str("; Secure")
         }
         return ([("set-cookie", cookie)], Json(json!({"ok":true}))).into_response();
-    }
-    if !local {
-        let token = h
-            .get("cookie")
-            .and_then(|x| x.to_str().ok())
-            .and_then(|s| {
-                s.split(';')
-                    .find_map(|t| t.trim().strip_prefix("darvazeh="))
-            })
-            .unwrap_or("");
-        let exp = token
-            .split('.')
-            .next()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        if exp < now || !bool::from(token.as_bytes().ct_eq(sign(&panel.key, exp).as_bytes())) {
-            return error(401, "وارد نشده‌اید");
-        }
-        if method != Method::GET && !h.get("x-darvazeh").is_some_and(|v| v == "1") {
-            return error(403, "bad request origin");
-        }
     }
     if method == Method::GET {
         if let Some(name) = api.strip_prefix("routing/files/") {
@@ -265,12 +367,89 @@ async fn handle(
     res
 }
 impl App {
+    async fn restore(&self, old: Config, data: Value) -> Result<(), String> {
+        let invalid = "فایل پشتیبان ناقص یا ناسازگار است.";
+        if !data["network"]["Main"].is_object() || !data["panel"].is_object()
+            || !data["exits"].is_array() || !data["services"].is_array()
+            || !data["auto_rotate"].is_boolean() || !data["same_country"].is_boolean()
+        {
+            return Err(invalid.into());
+        }
+        let mut next: Config = serde_json::from_value(data).map_err(|_| invalid)?;
+        next.panel = old.panel.clone();
+        if !(2..=720).contains(&next.check_minutes) || !(1..=30).contains(&next.rotate_hourly)
+            || !matches!(next.proxy.listen.as_str(), "127.0.0.1" | "0.0.0.0")
+        {
+            return Err(invalid.into());
+        }
+        let valid_id = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+        let mut services = std::collections::HashSet::new();
+        for svc in &next.services {
+            if !valid_id(&svc.id) || !services.insert(&svc.id) || svc.domains.is_empty() {
+                return Err(invalid.into());
+            }
+        }
+        for x in &next.exits {
+            if !valid_id(&x.id) || matches!(x.id.as_str(), "direct" | "block") {
+                return Err(invalid.into());
+            }
+            if x.enabled && matches!(x.kind.as_str(), config::OPERA | config::PSIPHON | config::HOLA)
+                && !crate::addons::ready(self.eng.data_dir(), &old, &x.kind)
+            {
+                return Err(format!("ابتدا افزونهٔ {} را نصب کنید.", x.kind));
+            }
+        }
+        next.validate().map_err(|_| "گذرگاه‌ها، مسیرها یا پورت‌های فایل معتبر نیستند.")?;
+        let mut group = self.group.lock().await;
+        if self.store.get() != old {
+            return Err("تنظیمات تغییر کرده است؛ دوباره تلاش کنید.".into());
+        }
+        // Bind before saving so a busy port never becomes the startup config.
+        let ports = group.bind(&next).await;
+        let failure = match ports {
+            Ok(bound) => {
+                let result = self.store.update(|current| {
+                    if *current != old {
+                        return Err("تنظیمات هم‌زمان تغییر کرد؛ دوباره تلاش کنید.".into());
+                    }
+                    *current = next;
+                    Ok(())
+                });
+                match result {
+                    Ok(()) => {
+                        group.serve(bound, self.eng.clone());
+                        self.eng.reload().await;
+                        self.eng.check_now();
+                        return Ok(());
+                    }
+                    Err(message) => message,
+                }
+            }
+            Err(_) => "پورت‌های فایل در دسترس نیستند. تنظیمات قبلی حفظ شد.".into(),
+        };
+        group.restart(&self.store.get(), self.eng.clone()).await
+            .map_err(|_| "راه‌اندازی دوبارهٔ پروکسی قبلی ناموفق بود؛ پورت‌ها را بررسی کنید.")?;
+        Err(failure)
+    }
+
     async fn api(&self, m: &str, path: &str, v: Value) -> Result<Value, String> {
         let e = &self.eng;
         let parts = path.split('/').collect::<Vec<_>>();
         let ok = json!({"ok":true});
         match (m, parts.as_slice()) {
             ("GET", ["state"]) => return Ok(self.state(&self.store.get())),
+            ("GET", ["observe"]) => return Ok(e.monitor.snapshot()),
+            ("POST", ["disconnect"]) => {
+                e.monitor.disconnect(text(&v,"id"))?;
+                return Ok(ok);
+            }
+            ("POST", ["speed"]) => return Ok(json!(e.speed(text(&v,"exit")).await?)),
+            ("POST", ["smart"]) => {
+                let enabled = v["enabled"].as_bool().ok_or("وضعیت نامعتبر")?;
+                self.store.update(|c| { c.smart=enabled; Ok(()) })?;
+                e.refresh_selection();
+                return Ok(ok);
+            }
             ("GET", ["routing"]) => return Ok(self.network(&self.store.get())),
             ("POST", ["check"]) => e.check_now(),
             ("POST", ["addons", kind, "install"]) => {
@@ -392,6 +571,10 @@ impl App {
             ("POST", ["release"]) => {
                 static LOCK: Mutex<()> = Mutex::const_new(());
                 let lock = LOCK.try_lock().map_err(|_| "نصب در حال انجام است")?;
+                let current = update_status();
+                if current["phase"] == "restart" && current["error"] == "" {
+                    return Err("تأیید سلامت نسخه هنوز تمام نشده است".into());
+                }
                 let tag = text(&v, "Tag").to_owned();
                 semver::Version::parse(tag.strip_prefix('v').ok_or("invalid release tag")?)
                     .map_err(|_| "invalid release tag")?;
@@ -426,6 +609,12 @@ impl App {
                 let mut response = ok;
                 self.store
                     .update(|c| edit(c, m, &parts, &v, &mut response))?;
+                if m == "PUT" && matches!(parts.as_slice(), ["exits", _])
+                    && v.get("recover_ip").is_some() && v.as_object().is_some_and(|o| o.len()==1)
+                {
+                    if v["recover_ip"] == true { e.check_now(); }
+                    return Ok(response);
+                }
                 if m == "PUT"
                     && matches!(parts.as_slice(), ["services", _])
                     && v.as_object().is_some_and(|o| {
@@ -535,6 +724,12 @@ fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Resu
                 x.region = "EU".into()
             }
             x.enabled = v["enabled"].as_bool().unwrap_or(x.enabled);
+            if let Some(value) = v.get("recover_ip") {
+                if x.kind != config::WARP {
+                    return Err("تعویض خودکار IP فقط برای WARP است.".into());
+                }
+                x.recover_ip = value.as_bool().ok_or("وضعیت نامعتبر")?;
+            }
             x.address = x.address.trim().into();
             if x.address.contains("://") {
                 let u = url::Url::parse(&x.address).map_err(|_| "bad proxy URL")?;
@@ -629,6 +824,20 @@ fn update_status() -> Value {
         None => json!({"phase":"idle"}),
     };
     data["version"] = json!(crate::VERSION);
+    if state.is_none() && std::env::current_exe().is_ok_and(|p| p == std::path::Path::new("/usr/local/bin/darvazeh")) {
+        if let Ok(status) = std::fs::read_to_string("/etc/darvazeh/recovery/status") {
+            if let Some((tag, phase)) = status.trim().split_once(' ') {
+                let error = match phase {
+                    "restored" => "نسخهٔ تازه پایدار نبود؛ برنامه و تنظیمات قبلی بازیابی شدند.",
+                    "failed" => "بازیابی تأیید نشد؛ وضعیت سرویس را در سرور بررسی کنید.",
+                    _ => "",
+                };
+                if phase != "ready" {
+                    data = json!({"version":crate::VERSION,"phase":"restart","guard":phase,"tag":tag,"error":error});
+                }
+            }
+        }
+    }
     data
 }
 
@@ -741,21 +950,39 @@ async fn install(tag: &str) -> anyhow::Result<()> {
         ).await??;
         anyhow::ensure!(check.status.success() && String::from_utf8_lossy(&check.stdout).trim() == tag,
             "نسخهٔ فایل دریافتی درست نیست");
-        std::fs::rename(&tmp, "/usr/local/bin/darvazeh")?;
+        let recovery = std::path::Path::new("/etc/darvazeh/recovery");
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().mode(0o700).recursive(true).create(recovery)?;
+        std::fs::set_permissions(recovery, std::fs::Permissions::from_mode(0o700))?;
+        for (source, name) in [
+            ("/usr/local/bin/darvazeh","previous"),
+            ("/etc/darvazeh/config.json","config.json"),
+            ("/etc/darvazeh/panel.crt","panel.crt"),
+            ("/etc/darvazeh/panel.key","panel.key"),
+            ("/etc/darvazeh/release.env","release.env"),
+        ] {
+            let dest = recovery.join(name);
+            if name != "previous" && name != "config.json" && !std::path::Path::new(source).try_exists()? {
+                if dest.exists() { std::fs::remove_file(dest)?; }
+                continue;
+            }
+            let pending = recovery.join("backup.new");
+            std::fs::copy(source,&pending)?;
+            std::fs::File::open(&pending)?.sync_all()?;
+            std::fs::rename(&pending,dest)?;
+        }
+        let script = recovery.join("guard.sh");
+        std::fs::write(&script,include_str!("upgrade-guard.sh").replace("\r\n","\n"))?;
+        progress("restart");
+        anyhow::ensure!(tokio::process::Command::new("systemd-run")
+            .args(["--unit=darvazeh-upgrade","--collect","--property=Type=exec","/bin/bash"])
+            .arg(script).arg(tag).arg(&tmp).status().await?.success(),
+            "راه‌اندازی محافظ بازیابی ناموفق بود");
         Ok::<(), anyhow::Error>(())
     }.await;
     if staged.is_err() {
         let _ = std::fs::remove_file(&tmp);
         staged?;
     }
-    progress("restart");
-    anyhow::ensure!(
-        tokio::process::Command::new("systemctl")
-            .args(["--no-block", "restart", "darvazeh.service"])
-            .status()
-            .await?
-            .success(),
-        "restart failed"
-    );
     Ok(())
 }

@@ -360,7 +360,7 @@ impl Dialer for HolaClient {
 }
 
 pub const HOLA_LIMIT: &str =
-    "Hola دسترسی را موقتاً محدود کرده است؛ تلاش بعدی در نخستین بررسی پس از ۳۰ دقیقه انجام می‌شود.";
+    "Hola دسترسی را موقتاً محدود کرده است؛ ۳۰ دقیقه تا تلاش خودکار بعدی صبر می‌کنیم.";
 
 // Keep draining stderr after startup. Never store or forward helper logs:
 // they may contain credential URLs. Only count the known restriction marker.

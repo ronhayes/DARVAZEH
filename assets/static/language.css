@@ -1,0 +1,45 @@
+.login-card {position:relative}
+.login-card #login-lang {position:absolute;inset-inline-end:5%;top:1rem}
+.login-card .logo-row {padding-inline-end:44px}
+html:lang(en) .brand-type small {display:none}
+html:lang(en) .guide-steps li::before {content:counter(step)}
+html:lang(en) .connect-banner>svg {left:auto;right:0;mask-image:linear-gradient(to right,transparent,#000 52%)}
+html:lang(en) .matrix th:first-child {box-shadow:5px 0 var(--card)}
+html:lang(en) .brand-type strong {font:700 1.1rem Outfit,sans-serif;letter-spacing:.04em}
+html:lang(en) .chapter-copy {padding-inline:clamp(16px,3vw,42px) 0}
+html:lang(en) .chapter .chapter-art {
+  left:auto;right:0;width:45%;object-fit:cover;object-position:center;
+  mask-image:linear-gradient(to right,transparent,#000 45%)
+}
+html:lang(en) :is(.connect-address,.rule-title small,.order-row .measured-ip,.service-path .measured-ip,.access-live .measured-ip) {text-align:left}
+html:lang(en) :is(.control-nav,.route-nav) button {white-space:normal;line-height:1.35;height:auto;min-height:44px}
+html:lang(en) :is(.pill,.chapter h1,.road-copy h1,.field span,.net-note,.resource,.rule-empty) {overflow-wrap:anywhere}
+html:lang(en) .pill {white-space:normal;line-height:1.4;max-width:100%}
+html:lang(en) .top .tabs a {padding-inline:clamp(5px,.8vw,14px);justify-content:center}
+@media(min-width:651px){
+  html:lang(en) .royal .road-art {left:auto;right:0;mask-image:linear-gradient(to right,transparent,#000 26%)}
+  html:lang(en) .royal .road-copy {padding-inline:clamp(24px,3.7vw,58px) 0}
+}
+@media(max-width:1320px){
+  html:lang(en) .top {flex-wrap:wrap;gap:12px}
+  html:lang(en) .top-tools {margin-inline-start:auto}
+  html:lang(en) .top .tabs {order:3;flex:1 0 100%;display:grid;grid-template-columns:repeat(8,minmax(0,1fr))}
+  html:lang(en) .top .tabs a {white-space:normal;text-align:center;line-height:1.25;padding-inline:2px}
+}
+@media(max-width:850px){
+  html:lang(en) .top .tabs {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media(max-width:560px){
+  html:lang(en) .top .tabs {grid-template-columns:repeat(3,minmax(0,1fr))}
+  html:lang(en) .chapter .chapter-art {width:39%}
+  html:lang(en) .top .brand-type strong {font-size:.88rem}
+  html:lang(en) .heritage-footer {flex-wrap:wrap;gap:6px}
+}
+@media(max-width:420px){
+  .top {flex-wrap:wrap}
+  .top .top-tools {gap:4px}
+  .top .top-tools #check-now span {display:none}
+  .top .top-tools #check-now {width:36px;padding:0;min-height:36px}
+  html:lang(en) .top {gap:8px}
+  html:lang(en) .top .brand {gap:4px}
+}

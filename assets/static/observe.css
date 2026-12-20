@@ -1,0 +1,80 @@
+.observatory,.observatory .stack,.observatory .net-output,.observatory .net-card>* {min-width:0;overflow-wrap:anywhere}
+.resource-strip,.usage-summary {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.resource-panel {margin:16px 0;min-width:0}
+.resource-strip {gap:0;background:linear-gradient(105deg,var(--card),color-mix(in srgb,var(--card) 91%,transparent)),url(marquetry.svg) center/72px;border:1px solid var(--card-edge);border-radius:15px;padding:16px 0}
+.resource {--tone:var(--ok);display:flex;align-items:center;gap:clamp(12px,1.5vw,24px);padding-inline:clamp(12px,2.5vw,44px);min-width:0}
+.resource+.resource {border-inline-start:1px solid var(--line)}
+.resource[data-level=warm] {--tone:var(--gilt)}
+.resource[data-level=high] {--tone:var(--geo)}
+.resource-dial {position:relative;display:grid;place-items:center;flex:none;width:70px;aspect-ratio:1;border-radius:50%;background:conic-gradient(from 225deg,var(--tone) var(--fill),var(--line) 0);outline:1px solid var(--line);outline-offset:3px}
+.resource-dial strong {display:grid;place-items:center;position:absolute;inset:5px;border-radius:50%;background:var(--card);color:var(--tone);font-size:1.05rem}
+.resource-dial progress {position:absolute;opacity:0;width:1px;height:1px}
+.resource small,.resource-foot {display:block;color:var(--muted);font-size:.85rem;overflow-wrap:anywhere}
+.resource small {margin-top:4px}
+.resource-foot {display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 4px 0;flex-wrap:wrap}
+.resource-foot small {font-size:.82rem}
+.resource-foot a {color:var(--gilt);font-weight:700;text-decoration:none}
+.resource-foot a:hover {text-decoration:underline}
+.observatory small,.usage-axis {color:var(--muted);font-size:.84rem}
+.usage-filters {display:flex;flex-wrap:wrap;gap:12px 22px}
+.usage-filters .field {display:flex;align-items:center;flex-direction:row;gap:10px;flex:1 1 200px;min-width:0}
+.usage-filters select {margin:0;min-width:0;flex:1}
+.usage-summary {padding:12px 0;background:var(--tile);border-radius:10px;gap:0}
+.usage-summary>div {display:grid;gap:2px;text-align:center}
+.usage-summary>div+div {border-inline-start:1px solid var(--line)}
+.usage-grid {position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;margin-top:22px}
+.usage-scale {display:flex;flex-direction:column;justify-content:space-between;font:11px/1 monospace;color:var(--muted);text-align:right;margin:-5px 0}
+.usage-grid .usage-bars {grid-column:2;grid-row:1;margin:0}
+.usage-grid .usage-axis {grid-column:2;gap:2px;font-size:.74rem}
+.usage-grid button {align-items:center}
+.usage-grid button i {width:70%;max-width:38px}
+.usage-grid button i:first-child {border-radius:4px 4px 0 0}
+.usage-grid button[aria-pressed=true] {background:color-mix(in srgb,var(--gilt) 12%,transparent);box-shadow:0 2px var(--gilt)}
+.usage-empty {position:absolute;inset:42% 0 auto;text-align:center;color:var(--muted);pointer-events:none;font-size:.85rem}
+.security-desk #panel-preview {display:block;background:var(--tile);border-inline-start:3px solid var(--gilt);border-radius:8px;padding:12px;user-select:all;font-family:monospace}
+.security-desk .form {gap:14px}
+.security-desk .net-row {flex-wrap:wrap}
+.security-desk .net-card {min-width:0}
+.usage-summary b {font-size:1.22rem}
+.usage-summary>div:first-child b {color:var(--ok)}
+.usage-summary>div:nth-child(2) b {color:var(--gilt)}
+.usage-bars {display:flex;align-items:stretch;height:210px;gap:3px;border-bottom:1px solid var(--card-edge);margin:18px 0 4px;background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),var(--line) calc(25% - 1px) 25%)}
+.usage-bars button {padding:0;min-width:0;flex:1;display:flex;flex-direction:column;justify-content:flex-end;background:transparent;border:0;cursor:pointer;border-radius:4px 4px 0 0}
+.usage-bars button:hover,.usage-bars button[aria-pressed=true] {background:var(--line)}
+.usage-bars button:focus-visible {outline:2px solid var(--gilt)}
+.usage-bars i {display:block;background:var(--gilt);width:100%}
+.usage-bars i+i {background:var(--ok)}
+.usage-axis,.observe-list>div {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.usage-detail {padding:12px;background:var(--tile);border-radius:9px;margin-top:14px;text-align:center}
+.observe-list {max-height:60vh;overflow:auto}
+.observe-list>div,.diagnosis>div {border-top:1px solid var(--line);padding:13px 0}
+.observe-list .pill,.diagnosis .attention b {color:var(--geo)}
+.observatory .net-row button[aria-pressed=true] {background:var(--enamel);color:#fff2d5}
+@media(max-width:950px){
+  .resource-dial {width:54px}
+  .resource-dial strong {font-size:.85rem;inset:4px}
+  .resource {padding-inline:12px}
+  .resource small {font-size:.76rem}
+}
+@media(max-width:700px){
+  .resource-strip {grid-template-columns:1fr;padding:0 14px}
+  .resource-strip>div {padding:12px 2px;gap:16px}
+  .resource+.resource {border-inline-start:0;border-top:1px solid var(--line)}
+  .resource-dial {width:48px}
+  .resource-dial strong {font-size:.79rem}
+  .resource small {margin-top:0}
+  .usage-grid .usage-axis>:nth-child(even) {display:none}
+  .usage-grid {column-gap:4px}
+  .usage-scale {font-size:9px}
+  .security-desk .row2 {grid-template-columns:minmax(0,1fr)}
+  .usage-summary b {font-size:.92rem}
+  .usage-bars {height:150px;gap:1px}
+}
+.royal .exit-card .warp-recovery {display:flex;align-items:center;justify-content:center;gap:7px;margin-top:auto;max-width:100%;min-height:36px;padding:6px 9px;border:1px solid var(--card-edge);border-radius:10px;background:var(--tile);color:inherit;font:inherit;font-size:.78rem;cursor:pointer}
+.warp-recovery i {position:relative;width:29px;height:16px;border-radius:10px;background:#687578;flex:none}
+.warp-recovery i::after {content:"";position:absolute;top:3px;left:3px;width:10px;height:10px;background:white;border-radius:50%}
+.warp-recovery[aria-checked=true] i {background:#14755b}
+.warp-recovery[aria-checked=true] i::after {left:16px}
+.warp-recovery small {color:var(--muted);font-size:.92em}
+.warp-recovery[aria-checked=true] small {color:var(--ok)}
+.royal .exit-card .warp-recovery:hover {border-color:var(--map-hot)}

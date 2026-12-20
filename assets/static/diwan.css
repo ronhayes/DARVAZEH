@@ -74,8 +74,15 @@ html:root .shell .top .tabs a[aria-current=page],.top #check-now {
 }
 .chapter .pill:not(.dark):hover,.road-copy .pill:first-child:not(.dark):hover,.pill.dark:hover {background:#ffe4aa;color:#113537}
 .road-copy .pill:nth-child(2):hover {color:#153d39;background:#f8e8bf}
-.pill,.round,.menu button,.field input,.field textarea,.field select,.service-tools input {border-radius:9px}
-.pill:focus-visible,.tabs a:focus-visible,.round:focus-visible,.service-filters button:focus-visible,.cell:focus-visible {outline:3px solid var(--map-hot);outline-offset:2px}
+.pill,.round,.menu button,.field input,.field textarea,.field select,.service-tools input {border-radius:4px}
+.pill,.round,.menu button {position:relative;font-weight:700;letter-spacing:-.01em;border:1px solid #9a7a52;box-shadow:inset 0 1px 0 #fff6de,inset 0 -1px 0 #c7a46a,0 1px 0 #0001;transition:background .15s,color .15s,border-color .15s,box-shadow .15s,transform .08s}
+.pill {min-height:42px;padding:0 16px}
+.pill:hover,.round:hover,.menu button:hover {transform:translateY(-1px)}
+.pill:active,.round:active,.menu button:active {transform:translateY(0);box-shadow:inset 0 2px 5px #00000018}
+.pill.dark,.chapter .pill,.road-copy .pill:first-child,.login-card .pill.dark {box-shadow:inset 0 1px 0 #ffe8b0,inset 0 -1px 0 #9d6e2f,0 2px 0 #2a1a0a22}
+.menu button {border-color:transparent;box-shadow:none;border-radius:6px}
+.menu button:hover {border-color:var(--card-edge);box-shadow:none;transform:none}
+.pill:focus-visible,.tabs a:focus-visible,.round:focus-visible,.service-filters button:focus-visible,.cell:focus-visible,.menu button:focus-visible {outline:2px solid var(--gilt);outline-offset:2px}
 .chapter .pill:focus-visible,.road-copy .pill:focus-visible {outline-color:#ffe09b}
 .service-filters [aria-pressed=true] {background:var(--enamel);color:#ffedc7;border:1px solid #ba945b}
 .service-filters [aria-pressed=true] b {color:#f0ca8a;background:#082e30}
