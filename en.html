@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Install DARVAZEH on Linux, configure SOCKS5 and HTTP proxies and choose a route per service.">
+  <title>DARVAZEH | Proxy routing and installation guide</title>
+  <link rel="icon" href="art/icon.svg">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#guide">Skip to guide</a>
+<header>
+  <a class="brand" href="#top"><img src="art/icon.svg" width="48" height="48" alt="">DARVAZEH</a>
+  <nav aria-label="Main"><a href="#features">Features</a><a href="#install">Install</a><a href="#guide">Guide</a><a href="#commands">Commands</a><a href="#faq">FAQ</a><a href="#about">About</a></nav>
+  <div class="actions"><a id="language" lang="fa" hreflang="fa" href="index.html">فارسی</a>
+    <button id="theme" aria-label="Dark mode" aria-pressed="false">◐</button>
+    <a class="github" href="https://github.com/ronhayes/DARVAZEH">GitHub</a></div>
+</header>
+<main>
+  <section class="hero">
+    <img src="art/shahrah.svg" alt="" width="800" height="360">
+    <div><a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.2">Release <bdi>v1.1.2</bdi> · Linux amd64</a>
+      <h1>DARVAZEH</h1><strong>Choose a route for each service</strong>
+      <p>Keep one proxy address in your apps. Set the exits each site can use and let your server switch to the next healthy one.</p>
+      <div class="actions"><a class="primary" href="#install">Install on Linux →</a><a class="secondary" href="#guide">Read the guide</a></div>
+    </div>
+  </section>
+  <div class="services"><b>Built-in services</b><div>
+    <img src="art/chatgpt.svg" alt="ChatGPT"><img src="art/claude.svg" alt="Claude"><img src="art/gemini.svg" alt="Gemini"><img src="art/copilot.svg" alt="Copilot"><img src="art/perplexity.svg" alt="Perplexity"><img src="art/grok.svg" alt="Grok"><img src="art/youtube.svg" alt="YouTube"><img src="art/instagram.svg" alt="Instagram">
+  </div><a href="#services">Add a website →</a></div>
+  <section id="features"><div class="intro"><h2>What happens when an exit goes offline?</h2>
+    <p>Try switching WARP off. ChatGPT falls back to IPv4. Switch both off and new connections are blocked because there are no other approved exits.</p>
+    <p>Once WARP passes its health check again, it takes priority.</p><a href="#routing">See how rules work →</a></div>
+    <div class="demo"><div class="demo-head"><b><img src="art/chatgpt.svg" width="25" height="25" alt="">ChatGPT</b><small>Priority simulator</small></div>
+      <button data-exit="WARP" aria-pressed="true"><span>1</span><bdi>WARP</bdi><small>On</small><i></i></button>
+      <button data-exit="IPv4" aria-pressed="true"><span>2</span><bdi>IPv4</bdi><small>On</small><i></i></button>
+      <output aria-live="polite">Selected exit: WARP</output><small>This demo runs in your browser and never contacts a proxy.</small>
+    </div>
+  </section>
+  <section id="install" class="install"><div><h2>Install DARVAZEH</h2>
+    <p>Connect over SSH to Ubuntu or Debian with x86_64, systemd and sudo. Review the <a href="https://github.com/ronhayes/DARVAZEH/blob/main/install.sh">installer</a> first.</p>
+    <a id="binary" href="https://github.com/ronhayes/DARVAZEH/releases/latest/download/darvazeh-linux-amd64">Download binary</a> · <a href="https://github.com/ronhayes/DARVAZEH/releases/latest/download/SHA256SUMS">SHA256SUMS</a></div>
+    <div class="installer"><div class="methods" aria-label="Install method"><button>Latest</button><button>Specific version</button><button>From source</button></div>
+      <div class="method"><pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/main/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh</pre><p>The installer verifies SHA256 and starts the service.</p></div>
+      <div class="method"><pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.2/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh --version v1.1.2</pre><p>Change the version in both lines to pin a different release.</p></div>
+      <div class="method"><pre>git clone --branch v1.1.2 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
+cd DARVAZEH &amp;&amp;
+DARVAZEH_VERSION=v1.1.2 cargo build --release --locked &amp;&amp;
+sudo bash install.sh --binary ./target/release/darvazeh</pre><p>Requires Git, build-essential and a current stable Rust toolchain.</p></div>
+    </div>
+  </section>
+  <section id="guide">
+    <div class="guide-title"><h2>Administrator’s guide</h2><label><input id="search" type="search" aria-label="Search guide" placeholder="Search DNS, password, SSH…" autocomplete="off"><kbd>/</kbd></label></div>
+    <div class="book"><aside><nav aria-label="Guide contents">
+      <a href="#first">First login</a><a href="#dashboard">Dashboard</a><a href="#exits">Exits and add-ons</a><a href="#services">Services and tests</a><a href="#connect">Connect an app</a><a href="#xray">Xray and 3x-ui</a><a href="#routing">Routing rules</a><a href="#dns">DNS and GeoIP</a><a href="#settings">Security</a><a href="#commands">Commands</a><a href="#upgrade">Backup and updates</a><a href="#faq">Troubleshooting</a><a href="#remove">Uninstall</a>
+    </nav></aside><div class="articles"><div id="results" role="status"></div>
+      <article id="first"><h3>First login</h3><p>Check your architecture and init system. Expect x86_64 and systemd.</p><pre>uname -m
+ps -p 1 -o comm=</pre><p>Save the initial password shown in the terminal. In the HTTPS link, replace only 127.0.0.1 with the server address. Restrict the panel port to your IP. Verify the self-signed certificate fingerprint over trusted SSH before accepting it.</p>
+        <pre>sudo openssl x509 -in /etc/darvazeh/panel.crt -noout -fingerprint -sha256</pre><p>Change the password under Settings → Panel security.</p></article>
+      <article id="dashboard"><h3>Dashboard and events</h3><p>Select an exit to locate it on the map. The card shows its most recently measured IP and latency. Events explain when and why the selected route changed. Builds with live monitoring also show CPU, memory, disk and proxy traffic.</p></article>
+      <article id="exits"><h3>Exits and add-ons</h3><p>A fresh installation includes WARP and the server’s IPv4 and IPv6. WARP leaves the system route alone. For Opera, Psiphon or Hola, enable or install the provider, then add the exit and choose a region. Availability depends on the provider.</p><p>For an upstream HTTP or SOCKS5 proxy enter the address, port and credentials. SSH accepts a password or private key and remembers the host key on first use.</p></article>
+      <article id="services"><h3>Services and route tests</h3><p>Add a service with its website, sign-in and API domains. Compare each exit in Route tests. A challenge may require a browser. Region restrictions and timeouts are reported separately.</p><p>Choose automatic selection, pin one exit or save a priority list. A list containing only WARP blocks matching traffic when WARP fails the check.</p></article>
+      <article id="connect"><h3>SOCKS5 and HTTP</h3><p>Replace PORT with the proxy port from Connect. Use socks5h for domain rules. SOCKS5 UDP works with direct, IPv4, IPv6 and WARP.</p><pre>curl -I --proxy socks5h://127.0.0.1:PORT https://example.com
+curl -I --proxy http://127.0.0.1:PORT https://example.com</pre><p>The proxy listens locally by default. To use it on your computer, run this there and connect your app to 127.0.0.1:1080 while SSH is open.</p><pre>ssh -N -L 127.0.0.1:1080:127.0.0.1:PORT USER@SERVER</pre></article>
+      <article id="xray"><h3>Xray and 3x-ui</h3><p>Back up Xray. In Connect, copy the generated outbound into outbounds, keeping the existing default first. Insert the generated domain rule after protection and API rules, before catch-all rules. Enable HTTP/TLS sniffing if the inbound only sees IPs. Validate, restart Xray and test. Keep exported JSON private.</p></article>
+      <article id="routing"><h3>Routing rules</h3><p>Choose the incoming port. Add a rule for example.com, TCP 443, via WARP. Compare the draft with the saved route, then apply. Batch tests accept 30 destinations. A preview predicts routing; check the actual site separately.</p><p>Internal network protection comes first. Fixed ports bypass ordinary rules and block conflicts with priority lists. On routed ports, the first matching rule can deny access. Service priorities and pins take precedence over ordinary forwarding rules. Automatic routes, categories and the default follow.</p><p>Use full: for exact domains, keyword: for substrings, regexp: for patterns, or IP and CIDR ranges. Import and export manual rules as JSON.</p></article>
+      <article id="dns"><h3>DNS and geographic lists</h3><p>Set separate resolvers for Iranian and other domains. Test resolution before applying rules. GeoIP matches address ranges; GeoSite matches domains. Check list versions and paths before sharing them with Xray.</p></article>
+      <article id="settings"><h3>Settings and security</h3><p>Set the health check interval and previous-country preference. Keep panel and proxy credentials separate. Before moving a management port, allow it in the firewall only for trusted addresses. Changing the login address or password ends existing panel sessions.</p></article>
+      <article id="commands"><h3>Server commands</h3><p>Open the menu, recover the panel URL, inspect status or follow logs. Press Ctrl+C to leave logs.</p><pre>sudo darvazeh
+sudo darvazeh info
+sudo darvazeh status
+darvazeh version
+sudo darvazeh logs</pre><p>Use <code>sudo darvazeh password</code> to reset a lost password. The service controls are <code>start</code>, <code>stop</code> and <code>restart</code>.</p></article>
+      <article id="upgrade"><h3>Backup and updates</h3><p>Keep configuration archives private. Make a backup before upgrading.</p><pre>sudo sh -c 'umask 077; tar -C /etc -czf "/root/darvazeh-$(date +%Y%m%d-%H%M%S).tar.gz" darvazeh'</pre><p>Check Settings → Updates or rerun the installer. Allow for a brief interruption. To restore, verify compatibility, save the current configuration separately and inspect the trusted archive. Replace BACKUP below. Matching files will be overwritten.</p><pre>sudo tar -tzf /root/BACKUP.tar.gz &amp;&amp;
+sudo darvazeh stop &amp;&amp;
+sudo tar -C /etc -xzf /root/BACKUP.tar.gz &amp;&amp;
+sudo darvazeh start</pre><p>Check the service status and a real connection afterwards.</p></article>
+      <article id="faq"><h3>Troubleshooting</h3>
+        <details><summary>Panel unreachable?</summary><p>Check the full HTTPS path with sudo darvazeh info, firewall access and systemd service status.</p></details>
+        <details><summary>HTTP 407?</summary><p>Enter the proxy credentials for that port, separate from panel credentials.</p></details>
+        <details><summary>Unexpected IP or blocked site?</summary><p>Check the domain, priority list, fixed port and blocking rules. Reconnect the app. Some providers assign different addresses per connection.</p></details>
+        <details><summary>Hola reports a temporary restriction?</summary><p>Wait for the provider cooldown. Choose another approved exit if needed.</p></details>
+        <details><summary>Is ARM64 supported?</summary><p>The v1.1.2 binary is Linux amd64 only. ARM64 execution is unverified.</p></details>
+      </article>
+      <article id="remove"><h3>Uninstall</h3><p>Remove application dependencies and make a backup first. This deletes the service, executable and settings. Run from the installer directory.</p><details><summary>Show removal command</summary><pre>sudo bash install.sh --uninstall</pre></details></article>
+    </div></div>
+  </section>
+  <section id="about"><img src="art/icon.svg" alt="" width="94" height="94"><div><h2>About DARVAZEH</h2><p>This self-hosted Rust gateway is based on NeoExit 1.1.0 by NeoAurora under the MIT license. Only traffic sent to your proxy is routed. This documentation site never needs your credentials.</p><p>When reporting issues, include the version, architecture and steps to reproduce. Omit keys, passwords, private URLs and configuration files.</p><div class="actions"><a href="https://github.com/ronhayes/DARVAZEH">Source ↗</a><a href="https://github.com/ronhayes/DARVAZEH/issues">Issues ↗</a><a href="https://github.com/ronhayes/DARVAZEH/releases">Releases ↗</a></div></div></section>
+</main>
+<footer>DARVAZEH <a href="licenses/LICENSE">MIT</a><a href="licenses/NOTICE.txt">Notices</a><a href="licenses/Vazirmatn.txt">Vazirmatn</a><a href="licenses/Outfit.txt">Outfit</a><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>

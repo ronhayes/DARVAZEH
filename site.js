@@ -1,12 +1,24 @@
 "use strict";
 const all = selector => [...document.querySelectorAll(selector)];
+const english = document.documentElement.lang === "en";
+const text = (fa,en) => english ? en : fa;
+const language = document.querySelector("#language");
+try {
+  if (english) localStorage.setItem("darvazeh-site-lang","en");
+  else if (localStorage.getItem("darvazeh-site-lang")==="en") location.replace("en.html"+location.hash);
+} catch {}
+language.onclick = event => {
+  event.preventDefault();
+  try { localStorage.setItem("darvazeh-site-lang",english?"fa":"en"); } catch {}
+  location.assign(language.href+location.hash);
+};
 const theme = document.querySelector("#theme");
 let dark = matchMedia("(prefers-color-scheme: dark)").matches;
 try { dark = (localStorage.getItem("theme") || (dark ? "dark" : "light")) === "dark"; } catch {}
 function setTheme() {
   document.documentElement.classList.toggle("dark", dark);
   theme.setAttribute("aria-pressed", String(dark));
-  theme.title = dark ? "حالت روشن" : "حالت تیره";
+  theme.title = dark ? text("حالت روشن","Light mode") : text("حالت تیره","Dark mode");
 }
 setTheme();
 theme.onclick = () => {
@@ -19,7 +31,8 @@ for (const pre of all("pre")) {
   const shell = document.createElement("div");
   const bar = document.createElement("div");
   const copy = document.createElement("button");
-  copy.textContent = "کپی دستور";
+  const copyLabel=text("کپی دستور","Copy command");
+  copy.textContent = copyLabel;
   shell.className = "terminal";
   bar.append("Bash", copy);
   pre.replaceWith(shell);
@@ -28,14 +41,14 @@ for (const pre of all("pre")) {
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(pre.textContent);
-      copy.textContent = "کپی شد ✓";
+      copy.textContent = text("کپی شد ✓","Copied ✓");
     } catch {
       const selection = getSelection();
       selection.selectAllChildren(pre);
-      copy.textContent = "متن را کپی کنید";
+      copy.textContent = text("متن را کپی کنید","Copy selected text");
     }
     clearTimeout(timer);
-    timer = setTimeout(() => copy.textContent = "کپی دستور", 2400);
+    timer = setTimeout(() => copy.textContent = copyLabel, 2400);
   };
 }
 const methods = all(".method");
@@ -61,7 +74,7 @@ async function refreshVersion(){
   const badge = document.querySelector(".version");
   badge.href = "https://github.com/ronhayes/DARVAZEH/releases/tag/" + tag;
   badge.querySelector("bdi").textContent = tag;
-  document.querySelector("#binary").textContent = "دریافت فایل اجرایی " + tag;
+  document.querySelector("#binary").textContent = text("دریافت فایل اجرایی ","Download binary ") + tag;
   for (const method of methods.slice(1)) {
     const command = method.querySelector("pre");
     command.textContent = command.textContent.replace(/v\d+\.\d+\.\d+/g, tag);
@@ -74,9 +87,9 @@ const output = document.querySelector("output");
 for (const button of exits) button.onclick = () => {
   const enable = button.getAttribute("aria-pressed") !== "true";
   button.setAttribute("aria-pressed",String(enable));
-  button.querySelector("small").textContent = enable ? "روشن" : "خاموش";
+  button.querySelector("small").textContent = enable ? text("روشن","On") : text("خاموش","Off");
   const active = exits.find(item => item.getAttribute("aria-pressed") === "true");
-  output.textContent = active ? "مسیر انتخابی: " + active.dataset.exit : "اتصال مسدود شد؛ خروجی سالمی در فهرست نیست.";
+  output.textContent = active ? text("مسیر انتخابی: ","Selected exit: ") + active.dataset.exit : text("اتصال مسدود شد؛ خروجی سالمی در فهرست نیست.","Blocked: no listed exit is available.");
   output.classList.toggle("blocked",!active);
 };
 
@@ -99,7 +112,7 @@ function filter() {
   });
   document.querySelector("aside").hidden = count === 0;
   document.querySelector("#results").textContent = !terms.length ? "" : count ?
-    `${count.toLocaleString("fa-IR")} بخش پیدا شد` : "نتیجه‌ای پیدا نشد. عبارت کوتاه‌تری بنویسید یا جست‌وجو را پاک کنید.";
+    text(`${count.toLocaleString("fa-IR")} بخش پیدا شد`,`${count} matching sections`) : text("نتیجه‌ای پیدا نشد. عبارت کوتاه‌تری بنویسید یا جست‌وجو را پاک کنید.","No matches. Try a shorter search or clear the field.");
   highlight();
 }
 input.oninput = filter;

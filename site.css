@@ -138,6 +138,27 @@ footer{background-position:top;flex-wrap:wrap;font-size:.88rem}
   .articles{font-size:.94rem}
   pre{font-size:.8rem}
 }
+html:lang(en) body{font-family:Outfit,Vazir,sans-serif;line-height:1.65}
+html:lang(en) .hero h1{font-size:clamp(2rem,6vw,4.65rem)}
+html:lang(en) .methods button{line-height:1.25;min-height:46px}
+.primary,.secondary,.github,#theme,#language,.terminal button,.methods button[aria-pressed=true]{
+  border:1px solid #b18b53;border-radius:4px;box-shadow:inset 0 1px #ffe5b780,inset 0 -2px #93602155,0 2px #34241126
+}
+#language{padding:4px 10px;display:inline-flex;align-items:center;min-height:42px}
+.actions a:active,button:active{transform:translateY(1px);box-shadow:inset 0 2px 4px #0003}
+@media(min-width:741px){
+  html:lang(en) .hero img{left:auto;right:0;mask-image:linear-gradient(to left,#000 53%,transparent)}
+  html:lang(en) .hero>div{padding-inline:clamp(28px,4vw,60px) 0}
+}
+@media(max-width:1080px){
+  header{flex-wrap:wrap}
+  header nav{order:3;width:100%;justify-content:space-around;flex-wrap:wrap}
+}
+@media(max-width:480px){
+  header .actions{gap:6px}
+  html:lang(en) .brand{font-size:1rem}
+  html:lang(en) .hero h1{font-size:clamp(1.85rem,9vw,2.6rem)}
+}
 @media print{
   header,aside,.guide-title label,.terminal>div,.methods,.demo,footer{display:none}
   .book,#features,.install{display:block}
