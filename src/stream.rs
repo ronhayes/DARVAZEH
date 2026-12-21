@@ -12,6 +12,9 @@ pub type BoxStream = Box<dyn Stream>;
 
 #[async_trait]
 pub trait Dialer: Send + Sync {
+    fn last_handshake(&self)->Option<i64>{None}
+    fn peer_endpoint(&self)->Option<std::net::SocketAddr>{None}
+    fn tunnel_responded_since(&self,_since:i64)->bool{false}
     fn uses_tunnel_dns(&self) -> bool { false }
     async fn tunnel_dns(&self, _host:&str) -> io::Result<std::net::IpAddr> {
         Err(io::ErrorKind::Unsupported.into())
@@ -88,11 +91,16 @@ pub fn init_crypto() {
     });
 }
 
-pub fn tls_config() -> rustls::ClientConfig {
+pub fn provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     init_crypto();
+    rustls::crypto::CryptoProvider::get_default().expect("TLS provider installed").clone()
+}
+
+pub fn tls_config() -> rustls::ClientConfig {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls::ClientConfig::builder()
+    rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions().expect("TLS versions supported")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }

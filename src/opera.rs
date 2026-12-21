@@ -672,7 +672,8 @@ async fn dial_one(region: &str, ep: &str, target: &str, auth: &str) -> io::Resul
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out"))??;
     let name = format!("{}0.sec-tunnel.com", region);
     let verifier = Arc::new(OperaVerifier { name: name.clone() });
-    let mut cfg = rustls::ClientConfig::builder()
+    let mut cfg = rustls::ClientConfig::builder_with_provider(crate::stream::provider())
+        .with_safe_default_protocol_versions().map_err(io::Error::other)?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -749,7 +750,7 @@ impl rustls::client::danger::ServerCertVerifier for OperaVerifier {
             chain.push(c.clone().into_owned());
         }
         // verify
-        let v = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+        let v = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots),crate::stream::provider())
             .build()
             .map_err(|e| rustls::Error::General(e.to_string()))?;
         // WebPkiServerVerifier::verify_server_cert checks server_name; we pass our expected name (not SNI).
@@ -772,7 +773,7 @@ impl rustls::client::danger::ServerCertVerifier for OperaVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &crate::stream::provider().signature_verification_algorithms,
         )
     }
     fn verify_tls13_signature(
@@ -785,11 +786,11 @@ impl rustls::client::danger::ServerCertVerifier for OperaVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &crate::stream::provider().signature_verification_algorithms,
         )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        crate::stream::provider()
             .signature_verification_algorithms
             .supported_schemes()
     }

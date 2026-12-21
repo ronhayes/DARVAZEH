@@ -10,7 +10,7 @@ document.documentElement.lang=LANG;
 document.documentElement.dir=i18n("rtl","ltr");
 const languageSwitch=history.state?.switchTo===LANG;
 let restoredPanel=languageSwitch ? history.state.panel : null;
-if(languageSwitch) history.replaceState(null,"");
+if(languageSwitch) history.replaceState({...history.state,switchTo:null},"");
 
 function takePanelIndex(count,fallback){
   const index=restoredPanel;
@@ -19,11 +19,20 @@ function takePanelIndex(count,fallback){
 }
 
 const messages = new Map(Object.entries({
+  "اتصال مدیر، فاصلهٔ ارسال و رمز پشتیبان را بررسی کنید":"Check administrator pairing, interval and backup passphrase",
+  "ابتدا ارسال خودکار پشتیبان را متوقف کنید":"Stop automatic backups first",
+  "پیشخوان":"Dashboard","مسیریابی":"Routing","پایش":"Monitor","رویدادها":"Events",
+  "راه‌نامه":"Routing","دیده‌بان":"Monitor","وقایع‌نامه":"Events","دیوان‌خانه":"Settings",
+  "محدودیت دالان":"Lane restriction","مقصد غیرمجاز بازی":"Destination blocked by gaming policy",
+  "مسیر ایران":"Iran route","مسیر جهانی":"World route","فهرست مجاز":"Allowlist","خارج از فهرست مجاز":"Not on the allowlist",
+  "ابتدا مدیریت ربات را ذخیره کنید":"Enable bot administration and save first",
+  "شناسه خصوصی یا نقش نامعتبر است":"Invalid private chat ID or role","حداکثر ۸ کاربر":"Up to 8 users",
+  "دامنه، IP، DNS یا گذرگاه دالان نامعتبر است":"Check the lane domain, IP, DNS and exit settings",
   "دروازه |":"","دروازه":"DARVAZEH","دروازه‌ای به ارتباط آزاد":"Your gateway to the web",
   "مدیریت مستقل مسیر خروجی و ترافیک شبکه":"Manage outbound routes and network traffic",
   "نام کاربری":"Username","رمز":"Password","ورود به دروازه":"Sign in","بخش‌ها":"Sections",
   "DARVAZEH، داشبورد":"DARVAZEH dashboard","دروازه‌خانه":"Dashboard","پایش زنده":"Live monitor",
-  "سرویس‌ها":"Services","آزمون مسیرها":"Route tests","اتصال":"Connect","روتینگ":"Routing",
+  "سرویس‌ها":"Services","آزمون مسیرها":"Route tests","اتصال":"Connect","دالان‌ها":"Lanes","روتینگ":"Routing",
   "دفتر وقایع":"Events","تنظیمات":"Settings","آزمون فوری":"Test now","روشن یا تیره":"Toggle theme",
   "خروج از پنل":"Sign out","خروج":"Sign out","اطلاعیهٔ به‌روزرسانی":"Update notification",
   "مشاهده به‌روزرسانی":"View update","راهنما":"Guide","گزارش مشکل":"Report issue",
@@ -134,14 +143,15 @@ function localizeShell(){
     button.title=i18n("English","فارسی");
     button.setAttribute("aria-label",button.title);
     button.onclick=()=>{
-      if(document.querySelector(".routing-desk [data-dirty=true]") &&
-        !confirm(i18n("تغییرات ذخیره‌نشدهٔ مسیرها از دست می‌رود. ادامه می‌دهید؟","Discard unsaved routing changes?")))return;
+      if(document.querySelector("#view [data-dirty=true]") &&
+        !confirm(i18n("تغییرات ذخیره‌نشده از دست می‌رود. ادامه می‌دهید؟","Discard unsaved changes?")))return;
       const switchTo=i18n("en","fa");
       try { localStorage.setItem("darvazeh-lang",switchTo); }
       catch { alert(i18n("ذخیرهٔ زبان در مرورگر ممکن نیست.","Browser storage is unavailable.")); return; }
       const nav=document.querySelector("#app:not([hidden]) :is(.control-nav,.route-nav)");
       const panel=nav ? [...nav.children].findIndex(el=>el.getAttribute("aria-pressed")==="true") : null;
-      history.replaceState({switchTo,panel},"");
+      history.replaceState({...history.state,switchTo,panel},"");
+      document.querySelectorAll("#view [data-dirty=true]").forEach(el=>el.dataset.dirty="false");
       location.reload();
     };
   }

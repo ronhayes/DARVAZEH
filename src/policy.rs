@@ -29,6 +29,24 @@ pub struct Rule {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Profile {
+    pub lane:String,
+    pub primary:String,
+    pub alternate:String,
+    pub world:String,
+    pub allow_domains:String,
+    pub deny_domains:String,
+    #[serde(rename="AllowIPs")]
+    pub allow_ips:String,
+    #[serde(rename="LaneDNS")]
+    pub lane_dns:String,
+    pub paused:bool,
+    pub smart_game:bool,
+    pub no_udp:bool,
+    pub no_quic:bool,
+    pub daily:u64,
+    pub monthly:u64,
+    pub max_connections:u32,
+    pub bytes_per_second:u32,
     #[serde(deserialize_with = "nullable")]
     pub rules: Vec<Rule>,
     #[serde(deserialize_with = "nullable")]
@@ -270,7 +288,42 @@ pub enum ServiceRoute {
     Automatic(String, String),
 }
 
+pub fn valid_domain(s:&str)->bool {
+    s.len()<=253 && s.contains('.') && s.parse::<IpAddr>().is_err()
+        && s.split('.').all(|l| !l.is_empty() && l.len()<=63 && !l.starts_with('-') && !l.ends_with('-')
+            && l.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'-'))
+}
+
 impl Profile {
+    fn lane_decision(&self,q:&Query,ip:Option<IpAddr>)->Decision {
+        let result=|target:&str,reason:&str| Decision{target:target.into(),reason:reason.into(),stage:"lane".into(),..Default::default()};
+        let deny=|reason:&str|result("block",reason);
+        if self.paused || (q.network=="udp" && self.no_udp) || domain_match(&q.host,&self.deny_domains) {
+            return deny("محدودیت دالان");
+        }
+        let iran=domain_match(&q.host,"ir geosite:category-ir") || ip_match(ip,"geoip:ir") || ip.is_some_and(crate::iran::contains);
+        if self.lane=="gaming" && (iran || q.torrent || domain_match(&q.host,
+            "instagram.com cdninstagram.com facebook.com telegram.org t.me whatsapp.com whatsapp.net youtube.com youtu.be googlevideo.com tiktok.com x.com twitter.com")) {
+            return deny("مقصد غیرمجاز بازی");
+        }
+        for (i,r) in self.rules.iter().enumerate(){
+            if r.matches(q,ip) && (r.target=="block" || self.lane=="custom"){
+                let mut d=result(&r.target,&r.name);
+                d.index=i as i64+1;
+                return d;
+            }
+        }
+        if self.lane.starts_with("iran-"){
+            if iran || domain_match(&q.host,&self.allow_domains) || ip_match(ip,&self.allow_ips) {
+                return Decision{stage:"lane-iran".into(),..result(&self.primary,"مسیر ایران")};
+            }
+            if self.lane=="iran-split"{return result(&self.world,"مسیر جهانی")}
+        }else if domain_match(&q.host,&self.allow_domains) ||
+            ((self.lane!="gaming" || q.host.parse::<IpAddr>().is_ok()) && ip_match(ip,&self.allow_ips)){
+            return result(&self.primary,"فهرست مجاز");
+        }
+        Decision{stage:"lane-default".into(),..deny("خارج از فهرست مجاز")}
+    }
     pub fn decide(
         &self,
         mut q: Query,
@@ -288,6 +341,7 @@ impl Profile {
         ip: Option<IpAddr>,
         service: Option<&dyn Fn(&str) -> Option<ServiceRoute>>,
     ) -> Decision {
+        if !self.lane.is_empty(){return self.lane_decision(&q,ip)}
         let route = service.and_then(|lookup| lookup(&q.host));
         if !self.fixed.is_empty() {
             if let Some(ServiceRoute::Priority(_, target)) = &route {
@@ -456,9 +510,11 @@ fn answers_with_ttl(packet: &[u8], min_ttl: &mut u32) -> Vec<IpAddr> {
                 return true;
             }
             if len & 0xc0 == 0xc0 {
+                if *p+1>=packet.len() || ((len&63)<<8 | packet[*p+1] as usize)>=*p {return false;}
                 *p += 2;
                 return true;
             }
+            if len>63 {return false}
             *p += 1 + len;
             if *p > packet.len() || hops > 64 {
                 return false;
@@ -474,7 +530,8 @@ fn answers_with_ttl(packet: &[u8], min_ttl: &mut u32) -> Vec<IpAddr> {
     }
     for _ in 0..an {
         if !skip_name(&mut pos) || pos + 10 > packet.len() {
-            break;
+            *min_ttl=0;
+            return vec![];
         }
         let typ = u16::from_be_bytes([packet[pos], packet[pos + 1]]);
         let class = u16::from_be_bytes([packet[pos + 2], packet[pos + 3]]);
@@ -487,7 +544,8 @@ fn answers_with_ttl(packet: &[u8], min_ttl: &mut u32) -> Vec<IpAddr> {
         let rdlen = u16::from_be_bytes([packet[pos + 8], packet[pos + 9]]) as usize;
         pos += 10;
         if pos + rdlen > packet.len() {
-            break;
+            *min_ttl=0;
+            return vec![];
         }
         *min_ttl = (*min_ttl).min(ttl);
         if class == 1 {
@@ -562,6 +620,7 @@ async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
     }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(3500);
     let mut got = 0;
+    let mut failures=Vec::new();
     let mut buf = [0u8; 2048];
     while got < 2 {
         let now = tokio::time::Instant::now();
@@ -571,24 +630,37 @@ async fn query_server(server: &str, host: &str) -> Result<Vec<IpAddr>, String> {
         match tokio::time::timeout(deadline - now, sock.recv(&mut buf)).await {
             Ok(Ok(n)) => {
                 let id = [buf[0], buf[1]];
-                if n < 12 || buf[2] & 0xfa != 0x80 || buf[4..6] != [0,1]
+                if n < 12 || buf[2] & 0xf8 != 0x80 || buf[4..6] != [0,1]
                     || !ids.get(&id).is_some_and(|q| buf[12..n].starts_with(q)) {
                     continue;
                 }
                 ids.remove(&id);
                 got += 1;
-                if buf[3] & 15 != 0 { ttl = 0; continue; }
-                for ip in answers_with_ttl(&buf[..n], &mut ttl) {
+                if buf[2]&2!=0 || buf[3]&15!=0 {
+                    ttl=0;
+                    failures.push(if buf[2]&2!=0 {"truncated".into()} else {match buf[3]&15 {
+                        2=>"SERVFAIL".into(),3=>"NXDOMAIN".into(),5=>"REFUSED".into(),
+                        code=>format!("RCODE {code}"),
+                    }});
+                    continue;
+                }
+                let answers=answers_with_ttl(&buf[..n], &mut ttl);
+                if answers.is_empty(){failures.push("NODATA".into());}
+                for ip in answers {
                     if !out.contains(&ip) {
                         out.push(ip);
                     }
                 }
             }
-            _ => break,
+            Ok(Err(e))=>{failures.push(e.to_string());break}
+            Err(_)=>break,
         }
     }
     if out.is_empty() {
-        Err("no such host".to_string())
+        if got<2 { failures.push("timeout".into()); }
+        failures.sort();
+        failures.dedup();
+        Err(format!("DNS: {}",failures.join(", ")))
     } else {
         if ttl > 0 && got == 2 {
             let mut entries = cache.lock().unwrap();
@@ -626,17 +698,17 @@ impl Config {
                 Err(e) => (vec![], label, Some(e.to_string())),
             };
         }
-        let mut last = None;
+        let mut failures = Vec::new();
         for server in servers {
             match query_server(server, host).await {
                 Ok(a) if !a.is_empty() => {
                     return (a, format!("{} · {}", label, server), None);
                 }
                 Ok(_) => {}
-                Err(e) => last = Some(e),
+                Err(e) => failures.push(e),
             }
         }
-        (vec![], label, last.or_else(|| Some("no such host".into())))
+        (vec![], label, Some(failures.join("; ")))
     }
 
     pub fn profile_for(&self, id: &str) -> Result<Profile, String> {
@@ -648,7 +720,7 @@ impl Config {
                 let mut p = x.profile.clone();
                 // A proxy that routes inherits the main categories unless it
                 // was given its own; a fixed one ignores routing altogether.
-                if p.fixed.is_empty() {
+                if p.fixed.is_empty() && p.lane.is_empty() {
                     if p.default.is_empty() {
                         p.default = self.main.default.clone();
                     }
@@ -677,6 +749,7 @@ impl Config {
                 return Err(format!("استثنای نامعتبر: {}", v));
             }
         }
+        if !self.main.lane.is_empty(){return Err("دالان نیاز به پورت جدا دارد".into())}
         let mut profiles = vec![self.main.clone()];
         let mut seen = HashSet::new();
         for l in &self.extra {
@@ -704,6 +777,19 @@ impl Config {
         let valid =
             |t: &str| t.is_empty() || t == "direct" || t == "block" || exits.contains_key(t);
         for p in &profiles {
+            if !p.lane.is_empty(){
+                let iran=p.lane.starts_with("iran-");
+                let ok=|id:&str| exits.contains_key(id) || (!iran && id=="direct");
+                if !matches!(p.lane.as_str(),"gaming"|"custom"|"iran-only"|"iran-split")
+                    || !p.fixed.is_empty() || !ok(&p.primary)
+                    || (!p.alternate.is_empty() && (!ok(&p.alternate) || p.primary==p.alternate))
+                    || (p.lane=="iran-split" && (!valid(&p.world) || p.world.is_empty() || p.world==p.primary || p.world==p.alternate))
+                    || split(&p.lane_dns).iter().any(|v|v.parse::<IpAddr>().is_err())
+                    || split(&p.allow_ips).iter().any(|v|!valid_net(v))
+                    || [&p.allow_domains,&p.deny_domains].iter().any(|s|split(s).iter().any(|v|!valid_domain(v))){
+                    return Err("دامنه، IP، DNS یا گذرگاه دالان نامعتبر است".into());
+                }
+            }
             if !valid(&p.default) || !valid(&p.fixed) {
                 return Err("خروجی انتخابی در روتینگ وجود ندارد".into());
             }

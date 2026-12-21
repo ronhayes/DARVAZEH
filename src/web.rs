@@ -11,7 +11,6 @@ use axum::{
     response::{IntoResponse, Response},
     Json, Router,
 };
-use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -22,7 +21,6 @@ use std::{
     },
     time::Duration,
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
 include!(concat!(env!("OUT_DIR"), "/panel.rs"));
@@ -37,23 +35,28 @@ pub struct App {
     ports: tokio::sync::mpsc::Sender<AddressChange>,
     store: Arc<Store>,
     eng: Arc<Engine>,
-    group: Mutex<Group>,
+    group: Arc<Mutex<Group>>,
     count: Arc<AtomicUsize>,
     fails: Mutex<HashMap<IpAddr, Vec<i64>>>,
+    sessions: Mutex<HashMap<String,(String,i64)>>,
 }
 #[derive(Clone, Copy)]
 pub struct Peer(pub IpAddr, pub bool, pub bool);
 impl App {
     pub fn router(store: Arc<Store>, eng: Arc<Engine>, group: Group,
                   ports: tokio::sync::mpsc::Sender<AddressChange>, certificates: Arc<crate::certificates::Manager>) -> Router {
+        let count=group.count.clone();
+        let group=Arc::new(Mutex::new(group));
+        tokio::spawn(crate::telegram::run(store.clone(),eng.clone(),group.clone()));
         Router::new().fallback(handle).with_state(Arc::new(Self {
             certificates,
             ports,
             store,
             eng,
-            count: group.count.clone(),
-            group: Mutex::new(group),
+            count,
+            group,
             fails: Mutex::default(),
+            sessions: Mutex::default(),
         }))
     }
     fn rename(&self, previous: &config::Panel, raw: &str) -> Response {
@@ -66,7 +69,7 @@ impl App {
             c.panel.key = config::random_string(32);
             Ok(())
         }) {
-            Ok(()) => Json(json!({"ok":true})).into_response(),
+            Ok(()) => {self.eng.bot.reset();Json(json!({"ok":true})).into_response()},
             Err(message) => error(400, &message),
         }
     }
@@ -121,10 +124,12 @@ impl App {
     }
     fn network(&self, c: &Config) -> Value {
         let mut t = json!({"":self.eng.traffic("",&c.network.main.rules)});
+        let mut stats=json!({});
         for x in &c.network.extra {
+            stats[&x.id]=self.eng.monitor.lane_stats(&x.id);
             t[&x.id] = json!(self.eng.traffic(&x.id, &x.profile.rules))
         }
-        json!({"traffic":t,"config":c.network,"categories":policy::categories()})
+        json!({"traffic":t,"config":c.network,"categories":policy::categories(),"usage":self.eng.ledger.report()["usage"],"lanes":stats})
     }
     fn status(&self, c: &Config) -> Value {
         let live = self.eng.snapshot();
@@ -132,11 +137,6 @@ impl App {
         let services:Vec<_>=live.services.iter().filter_map(|v|c.service(&v.id).filter(|s|s.enabled).map(|s|json!({"id":s.id,"name":s.name,"state":v.state,"exit":c.exit(&v.exit).map(|x|x.name.as_str()).unwrap_or("")}))).collect();
         json!({"version":crate::VERSION,"panel":format!(":{}/{}/",c.panel.port,c.panel.path),"proxy":format!("{}:{}",c.proxy.listen,c.proxy.port),"last_run":live.last_run,"services":services,"exits":exits})
     }
-}
-fn sign(key: &str, exp: i64) -> String {
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).unwrap();
-    mac.update(exp.to_string().as_bytes());
-    format!("{exp}.{}", hex::encode(mac.finalize().into_bytes()))
 }
 fn error(n: u16, msg: &str) -> Response {
     (StatusCode::from_u16(n).unwrap(), Json(json!({"error":msg}))).into_response()
@@ -150,8 +150,14 @@ async fn handle(
     method: Method,
     uri: Uri,
     h: HeaderMap,
-    body: Bytes,
+    incoming: axum::body::Body,
 ) -> Response {
+    let limit=if !local && uri.path().ends_with("/api/login"){8192}else{2*1024*1024};
+    let body=match tokio::time::timeout(Duration::from_secs(20),axum::body::to_bytes(incoming,limit)).await{
+        Ok(Ok(data))=>data,
+        Ok(Err(_))=>return error(413,"Request too large"),
+        Err(_)=>return error(408,"Request timed out"),
+    };
     let c = a.store.get();
     let panel = &c.panel;
     let base = format!("/{}", panel.path);
@@ -184,6 +190,7 @@ async fn handle(
         }) {
             return error(400, &message);
         }
+        a.eng.bot.reset();
         return ([("cache-control","no-store")], Json(json!({"password":password}))).into_response();
     }
     if local && method == Method::POST && path == "admin/port" {
@@ -251,6 +258,8 @@ async fn handle(
                     mime_guess::from_path(file).first_or_octet_stream().as_ref(),
                 ),
                 ("x-frame-options", "DENY"),
+                ("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+                ("permissions-policy","camera=(), microphone=(), geolocation=()"),
                 ("x-content-type-options", "nosniff"),
                 ("cache-control", if file == "index.html" || file.ends_with(".js") { "no-cache" } else { "private" }),
                 ("referrer-policy", "no-referrer"),
@@ -262,6 +271,29 @@ async fn handle(
             .into_response();
     };
     let now = chrono::Utc::now().timestamp();
+    let session_action = method == Method::POST && matches!(api, "login" | "logout");
+    let token = h.get("cookie").and_then(|x| x.to_str().ok())
+        .and_then(|s| s.split(';').find_map(|t| t.trim().strip_prefix("darvazeh=")))
+        .unwrap_or("");
+    if !local {
+        if h.get("sec-fetch-site").is_some_and(|v|v!="same-origin" && v!="none")
+            || h.get("origin").is_some_and(|v|{
+                let scheme=if tls{"https"}else{"http"};
+                let host=h.get("host").and_then(|v|v.to_str().ok()).unwrap_or("");
+                v!=format!("{scheme}://{host}").as_str()
+            }){
+            return error(403,"bad request origin")
+        }
+        if !session_action && !a.sessions.lock().await.get(token)
+            .is_some_and(|(key,until)|key==&panel.key && *until>now){
+            return error(401,"وارد نشده‌اید")
+        }
+        if method!=Method::GET && (!session_action || h.contains_key("origin")) &&
+            !h.get("x-darvazeh").is_some_and(|v|v=="1"){
+            return error(403,"bad request origin")
+        }
+        if session_action && body.len()>8192{return error(413,"Request too large")}
+    }
     let mut input: Value = if body.is_empty() {
         json!({})
     } else {
@@ -270,28 +302,18 @@ async fn handle(
             Err(_) => return error(400, "درخواست نامعتبر"),
         }
     };
-    let session_action = method == Method::POST && matches!(api, "login" | "logout");
-    if !local && !session_action {
-        let token = h.get("cookie").and_then(|x| x.to_str().ok())
-            .and_then(|s| s.split(';').find_map(|t| t.trim().strip_prefix("darvazeh=")))
-            .unwrap_or("");
-        let exp = token.split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        if exp < now || !bool::from(token.as_bytes().ct_eq(sign(&panel.key, exp).as_bytes())) {
-            return error(401, "وارد نشده‌اید");
-        }
-        if method != Method::GET && !h.get("x-darvazeh").is_some_and(|v| v == "1") {
-            return error(403, "bad request origin");
-        }
-    }
-    let reauth = method == Method::POST && matches!(api, "backup" | "restore" | "panel-address" | "username");
+    let change_password=method==Method::PUT && api=="password";
+    let reauth = change_password || (method == Method::POST && matches!(api, "backup" | "restore" | "panel-address" | "username" | "backup-schedule"));
     if session_action || reauth {
         let mut cookie = format!("darvazeh=; Max-Age=0; Path={base}; HttpOnly; SameSite=Strict");
+        if api=="logout"{a.sessions.lock().await.remove(token);}
         if api == "login" || reauth {
             let mut fails = a.fails.lock().await;
             fails.retain(|_, f| {
                 f.retain(|t| *t > now - 900);
                 !f.is_empty()
             });
+            if fails.len()>=4096 && !fails.contains_key(&ip){return error(429,"Try again later")}
             let list = fails.entry(ip).or_default();
             if list.len() >= 8 {
                 return error(
@@ -300,13 +322,44 @@ async fn handle(
                 );
             }
             let user = if reauth { panel.user.as_str() } else { text(&input, "user") };
-            if !panel.check_password(user, text(&input, "pass")) {
+            let verifier=panel.clone();
+            let username=user.to_owned();
+            let password=text(&input,if change_password{"old"}else{"pass"}).to_owned();
+            let verified=tokio::task::spawn_blocking(move||verifier.check_password(&username,&password)).await.unwrap_or(false);
+            if !verified {
                 list.push(now);
+                if list.len()==5 && a.store.get().controls.telegram{
+                    let _=a.eng.ledger.alerts.try_send("DARVAZEH: پنج تلاش ناموفق ورود".into());
+                }
                 drop(fails);
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 return error(if reauth { 403 } else { 401 }, "نام کاربری یا رمز درست نیست");
             }
+            fails.remove(&ip);
             drop(fails);
+            if a.store.get().panel!=*panel{return error(401,"وارد نشده‌اید")}
+            if change_password{
+                let mut updated=panel.clone();
+                let Ok(user)=config::Panel::username(text(&input,"user")) else{return error(400,"نام کاربری معتبر نیست")};
+                updated.user=user.into();
+                let pass=text(&input,"new").to_owned();
+                if pass.chars().count()<8 || pass.len()>1024{return error(400,"رمز تازه حداقل ۸ حرف باشد")}
+                let Ok(updated)=tokio::task::spawn_blocking(move||{
+                    updated.set_password(&pass);
+                    updated.key=config::random_string(32);
+                    updated
+                }).await else{return error(500,"Password update failed")};
+                if a.store.update(|cfg|{
+                    if cfg.panel!=*panel{return Err("Panel changed".into())}
+                    cfg.panel=updated;
+                    Ok(())
+                }).is_err(){return error(409,"Password update failed")}
+                a.eng.bot.reset();
+                return ([("cache-control","no-store")],Json(json!({"ok":true}))).into_response()
+            }
+            if api=="login" && a.store.get().controls.telegram{
+                let _=a.eng.ledger.alerts.try_send("DARVAZEH: ورود مدیر به پنل".into());
+            }
             if api == "username" {
                 return a.rename(panel, text(&input, "user"));
             }
@@ -317,7 +370,14 @@ async fn handle(
                 return a.change_address(panel, port, text(&input, "path")).await;
             }
             if api == "restore" {
-                let config = input["config"].take();
+                let mut config = input["config"].take();
+                let phrase=text(&input,"phrase").to_owned();
+                if config.get("format").is_some() || !phrase.is_empty(){
+                    config=match tokio::task::spawn_blocking(move||crate::controls::decrypt(&phrase,config)).await {
+                        Ok(Ok(value))=>value,
+                        _=>return error(400,"Invalid encrypted backup or passphrase"),
+                    };
+                }
                 // Complete the transaction even if the browser disconnects.
                 return match tokio::spawn(async move { a.restore(c, config).await }).await {
                     Ok(Ok(())) => Json(json!({"ok":true})).into_response(),
@@ -325,10 +385,23 @@ async fn handle(
                     Err(_) => error(500, "بازیابی انجام نشد؛ وضعیت سرور را بررسی کنید."),
                 };
             }
+            if api=="backup-schedule" {
+                return match crate::scheduled_backup::configure(&a.store,&a.eng,&c,&input).await{
+                    Ok(info)=>Json(info).into_response(),
+                    Err(_)=>error(400,"اتصال مدیر، فاصلهٔ ارسال و رمز پشتیبان را بررسی کنید"),
+                }
+            }
             if api == "backup" {
                 let Ok(bytes) = serde_json::to_vec_pretty(&c) else {
                     return error(500, "ساخت فایل پشتیبان ناموفق بود");
                 };
+                let phrase=text(&input,"phrase").to_owned();
+                let bytes=if !phrase.is_empty(){
+                    match tokio::task::spawn_blocking(move||crate::controls::encrypt(&phrase,bytes)).await{
+                        Ok(Ok(value))=>value,
+                        _=>return error(400,"Use a passphrase of 12+ characters; backup must fit within 1.9 MB"),
+                    }
+                }else{bytes};
                 let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
                 return ([
                     ("content-type", "application/json".to_owned()),
@@ -337,15 +410,25 @@ async fn handle(
                     ("x-content-type-options", "nosniff".to_owned()),
                 ], bytes).into_response();
             }
+            let mut sessions=a.sessions.lock().await;
+            sessions.retain(|_,(key,until)|key==&panel.key && *until>now);
+            sessions.remove(token);
+            if sessions.len()>=64{
+                if let Some(old)=sessions.iter().min_by_key(|(_,(_,until))|*until).map(|(id,_)|id.clone()){
+                    sessions.remove(&old);
+                }
+            }
+            let id=config::random_string(52);
+            sessions.insert(id.clone(),(panel.key.clone(),now+604800));
             cookie = format!(
                 "darvazeh={}; Max-Age=604800; Path={base}; HttpOnly; SameSite=Strict",
-                sign(&panel.key, now + 604800)
+                id
             );
         }
         if tls {
             cookie.push_str("; Secure")
         }
-        return ([("set-cookie", cookie)], Json(json!({"ok":true}))).into_response();
+        return ([("set-cookie", cookie),("cache-control","no-store".to_owned())], Json(json!({"ok":true}))).into_response();
     }
     if method == Method::GET {
         if let Some(name) = api.strip_prefix("routing/files/") {
@@ -397,6 +480,7 @@ async fn handle(
 }
 impl App {
     async fn restore(&self, old: Config, data: Value) -> Result<(), String> {
+        let _schedule=crate::scheduled_backup::LOCK.lock().await;
         let invalid = "فایل پشتیبان ناقص یا ناسازگار است.";
         if !data["network"]["Main"].is_object() || !data["panel"].is_object()
             || !data["exits"].is_array() || !data["services"].is_array()
@@ -405,7 +489,14 @@ impl App {
             return Err(invalid.into());
         }
         let mut next: Config = serde_json::from_value(data).map_err(|_| invalid)?;
+        // Imported credentials must never silently opt this host into sending alerts.
+        if next.controls.token!=old.controls.token || next.controls.chat!=old.controls.chat
+            || !old.controls.telegram {
+            next.controls.telegram=false;
+        }
         next.panel = old.panel.clone();
+        next.controls.bot_admin=false;
+        next.controls.iran_updates=false;
         if !(2..=720).contains(&next.check_minutes) || !(1..=30).contains(&next.rotate_hourly)
             || !matches!(next.proxy.listen.as_str(), "127.0.0.1" | "0.0.0.0")
         {
@@ -446,6 +537,10 @@ impl App {
                 });
                 match result {
                     Ok(()) => {
+                        self.eng.ledger.configure(&self.store.get().controls);
+                        self.eng.ledger.lanes(&self.store.get().network);
+                        self.eng.bot.reset();
+                        let _=crate::scheduled_backup::clear(self.eng.data_dir());
                         group.serve(bound, self.eng.clone());
                         self.eng.reload().await;
                         self.eng.check_now();
@@ -467,6 +562,68 @@ impl App {
         let ok = json!({"ok":true});
         match (m, parts.as_slice()) {
             ("GET", ["state"]) => return Ok(self.state(&self.store.get())),
+            ("GET", ["controls"]) => return Ok(e.controls()),
+            ("GET", ["backup-schedule"])=>return Ok(crate::scheduled_backup::status(e.data_dir(),&self.store.get())),
+            ("POST", ["iran-update"]) => return crate::iran::refresh(e.data_dir()).await,
+            ("POST", ["lane-learning"])=>{
+                let id=text(&v,"id");
+                if !self.store.get().network.extra.iter().any(|l|l.id==id && !l.profile.lane.is_empty()){
+                    return Err("Unknown lane".into())
+                }
+                return e.monitor.learn(id,text(&v,"action"))
+            }
+            ("POST", ["controls"]) => {
+                let _schedule=crate::scheduled_backup::LOCK.lock().await;
+                let clear=v["clear_token"].as_bool()==Some(true);
+                let mut options:config::Controls=serde_json::from_value(v).map_err(|_|"Invalid controls")?;
+                self.store.update(|cfg|{
+                    if clear {options.token.clear();}
+                    else if options.token.is_empty(){options.token.clone_from(&cfg.controls.token);}
+                    if options.rules.keys().any(|id|cfg.service(id).is_none())
+                        || options.limits.keys().any(|id|cfg.exit(id).is_none()){
+                        return Err("Unknown service or exit".into())
+                    }
+                    let reset=cfg.controls.token!=options.token || cfg.controls.chat!=options.chat || !options.bot_admin || !options.telegram;
+                    cfg.controls=options;
+                    if reset {
+                        cfg.validate()?;
+                        crate::scheduled_backup::clear(e.data_dir()).map_err(|_|"Cannot disable scheduled backups")?;
+                        e.bot.reset();
+                    }
+                    Ok(())
+                })?;
+                e.ledger.configure(&self.store.get().controls);
+                e.refresh_selection();
+                e.check_now();
+                return Ok(ok)
+            }
+            ("POST", ["telegram-pair"]) => {
+                let _schedule=crate::scheduled_backup::LOCK.lock().await;
+                let c=self.store.get();
+                if !c.controls.bot_admin{return Err("ابتدا مدیریت ربات را ذخیره کنید".into())}
+                let chat=match v.get("chat"){None=>&c.controls.chat,Some(x)=>x.as_str().ok_or("Invalid chat")?};
+                let role=match v.get("role"){None if chat==c.controls.chat=>"admin",Some(x)=>x.as_str().ok_or("Invalid role")?,_=>return Err("Select a role".into())};
+                if chat==c.controls.chat && role=="viewer" && crate::scheduled_backup::status(e.data_dir(),&c)["hours"]!=0{
+                    return Err("ابتدا ارسال خودکار پشتیبان را متوقف کنید".into())
+                }
+                return Ok(json!({"code":e.bot.issue(&c.controls,chat,role)?}))
+            }
+            ("GET", ["telegram-sessions"]) => return Ok(e.bot.list()),
+            ("POST", ["telegram-revoke"]) => {
+                let _schedule=crate::scheduled_backup::LOCK.lock().await;
+                let chat=text(&v,"chat");
+                if chat.is_empty() || chat==self.store.get().controls.chat{
+                    crate::scheduled_backup::clear(e.data_dir()).map_err(|_|"Cannot disable scheduled backups")?;
+                }
+                e.bot.revoke(text(&v,"chat"));
+                return Ok(ok)
+            }
+            ("POST", ["telegram-test"]) => {
+                let c=self.store.get();
+                if !c.controls.telegram{return Err("Telegram disabled".into())}
+                crate::controls::send(&c.controls,crate::telegram::tr(&c.controls,"✅ پیام آزمایشی دروازه","✅ DARVAZEH test notification")).await?;
+                return Ok(ok)
+            }
             ("GET", ["exits", id, "wireguard"]) => {
                 let cfg = self.store.get();
                 let x = cfg.exit(id).filter(|x| matches!(x.kind.as_str(), config::WG | config::PROTON))
@@ -575,23 +732,13 @@ impl App {
                     return Err(format!("پورت باز نشد: {err}"));
                 }
                 if path == "routing" {
+                    let current=self.store.get();
+                    for l in &old.network.extra{
+                        if !current.network.extra.contains(l){e.monitor.close_listener(&l.id)}
+                    }
                     return Ok(self.network(&self.store.get()));
                 }
             }
-            ("PUT", ["password"]) => self.store.update(|c| {
-                if !c.panel.check_password(&c.panel.user, text(&v, "old")) {
-                    return Err("رمز فعلی درست نیست".into());
-                }
-                let user = text(&v, "user").trim();
-                let pass = text(&v, "new");
-                if pass.len() < 8 || user.is_empty() {
-                    return Err("رمز تازه حداقل ۸ حرف باشد".into());
-                }
-                c.panel.user = user.into();
-                c.panel.set_password(pass);
-                c.panel.key = config::random_string(32);
-                Ok(())
-            })?,
             ("POST", ["routing", "install"]) => {
                 let dir = std::path::Path::new("/usr/local/x-ui/bin");
                 if !cfg!(unix) || !dir.is_dir() {
@@ -673,7 +820,7 @@ impl App {
         Ok(ok)
     }
 }
-fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Result<(), String> {
+pub(crate) fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Result<(), String> {
     match (m, p) {
         ("PUT", ["settings"]) => {
             let n = v["check_minutes"].as_i64().unwrap_or(0);
@@ -716,6 +863,7 @@ fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Resu
                 ));
             }
             c.exits.retain(|x| x.id != *id);
+            c.controls.limits.remove(*id);
             for s in &mut c.services {
                 if s.pin == *id {
                     s.pin.clear()
@@ -809,6 +957,7 @@ fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Value) -> Resu
             if !c.service(id).is_some_and(|s| s.custom) {
                 return Err("سرویس پیش‌فرض حذف نمی‌شود".into());
             }
+            c.controls.rules.remove(*id);
             c.services.retain(|s| s.id != *id)
         }
         ("POST", ["services"]) | ("PUT", ["services", _]) => {

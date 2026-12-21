@@ -11,11 +11,13 @@
 <link rel="stylesheet" href="shahrah.css">
 <link rel="stylesheet" href="diwan.css?v=2">
 <link rel="stylesheet" href="network.css">
-<link rel="stylesheet" href="routing.css?v=3">
+<link rel="stylesheet" href="routing.css?v=4">
 <link rel="stylesheet" href="controls.css?v=7">
 <link rel="stylesheet" href="observe.css?v=3">
 <link rel="stylesheet" href="language.css?v=1">
-<script src="language.js?v=2"></script>
+<link rel="stylesheet" href="desks.css?v=1">
+<link rel="stylesheet" href="caravan.css?v=7">
+<script src="language.js?v=5"></script>
 </head>
 <body>
 
@@ -40,13 +42,11 @@
     <a class="brand" href="#dashboard" aria-label="DARVAZEH، داشبورد"><img src="icon.svg" alt="" width="34" height="34"><span class="brand-type"><strong>دروازه</strong><small dir="ltr">DARVAZEH</small></span></a>
     <nav class="tabs" aria-label="بخش‌ها">
       <a href="#dashboard" data-view="dashboard">دروازه‌خانه</a>
-      <a href="#observe" data-view="observe">پایش زنده</a>
-      <a href="#services" data-view="services">سرویس‌ها</a>
-      <a href="#tests" data-view="tests">آزمون مسیرها</a>
-      <a href="#connect" data-view="connect">اتصال</a>
-      <a href="#routing" data-view="routing">روتینگ</a>
-      <a href="#history" data-view="history">دفتر وقایع</a>
-      <a href="#settings" data-view="settings">تنظیمات</a>
+      <a href="#lanes" data-view="lanes">دالان‌ها</a>
+      <a href="#routing" data-view="routing">راه‌نامه</a>
+      <a href="#observe" data-view="observe">دیده‌بان</a>
+      <a href="#history" data-view="history">وقایع‌نامه</a>
+      <a href="#settings" data-view="settings">دیوان‌خانه</a>
     </nav>
     <div class="top-tools">
       <button class="pill" id="check-now" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg><span>آزمون فوری</span></button>
@@ -131,11 +131,11 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="world.js"></script>
 <script src="countries.js"></script>
-<script src="network.js?v=9"></script>
+<script src="network.js?v=13"></script>
 <script src="release.js?v=9"></script>
-<script src="observe.js?v=4"></script>
-<script src="routing.js?v=4"></script>
+<script src="observe.js?v=7"></script>
+<script src="routing.js?v=6"></script>
 <script src="issues.js?v=1"></script>
-<script src="app.js?v=18"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

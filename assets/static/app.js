@@ -250,6 +250,9 @@ $("#theme").addEventListener("click", () => {
 
 function showLogin() {
   activeIssues.clear();pastIssues.length=0;
+  $("#view").replaceChildren();
+  for(const d of $$("dialog[open]"))d.close();
+  $("#service-body").replaceChildren();
   S=null;
   stopReleaseWatch();
   $("#app").hidden = true;
@@ -267,28 +270,56 @@ $("#login-form").addEventListener("submit", async (ev) => {
     start();
   } catch (e) { $("#login-error").textContent = e.message; }
 });
-$("#logout").addEventListener("click", async () => { await api("POST", "logout").catch(() => {}); showLogin(); });
+$("#logout").addEventListener("click", async () => {
+  if(dirtyPage()&&!confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?")))return;
+  try{await api("POST","logout");showLogin();}catch(err){toast(err.message,true);}
+});
 $("#check-now").addEventListener("click", (ev) => act(ev.currentTarget, () => api("POST", "check"), i18n("تست همه‌ی خروجی‌ها شروع شد","Testing all exits")).then(poll));
 
 /* ============================ router ============================ */
 
-const VIEWS = ["dashboard", "observe", "services", "tests", "connect", "routing", "history", "settings"];
-// Reset only on a browser reload. Keep direct links and in-panel navigation intact.
-if (!languageSwitch && performance.getEntriesByType("navigation")[0]?.type === "reload") {
-  history.scrollRestoration = "manual";
-  history.replaceState(history.state, "", "#dashboard");
+const VIEWS = ["dashboard","lanes","connect","routing","observe","history","settings"];
+const nav=$(".top .tabs");
+const mobileNav=matchMedia("(max-width:700px)");
+const more=netButton("",()=>toggleNav(!nav.classList.contains("expanded")),"nav-toggle");
+function toggleNav(open){
+  nav.classList.toggle("expanded",open);
+  more.setAttribute("aria-expanded",String(open));
+  more.textContent=open?i18n("بستن","Close"):i18n("بیشتر","More");
+  more.title=more.textContent;
+  more.setAttribute("aria-label",more.title);
 }
+nav.append(more);
+toggleNav(false);
+for(const [i,a] of $$("a",nav).entries()){
+  a.title=i18n(["پیشخوان و وضعیت گذرگاه‌ها","ورودی‌ها و راهنمای اتصال","مسیریابی، قوانین و آزمون مسیر","پایش زنده و مصرف منابع","رویدادها و خطاها","تنظیمات پنل و تلگرام"][i],a.textContent);
+  a.setAttribute("aria-label",a.textContent);
+  a.prepend(routeIcon(["layers","lock","paths","test","history","settings"][i]));
+}
+mobileNav.onchange=()=>toggleNav(false);
+nav.addEventListener("click",e=>{if(mobileNav.matches&&e.target.closest("a"))toggleNav(false);});
+document.addEventListener("keydown",e=>{if(e.key==="Escape" && nav.classList.contains("expanded")){toggleNav(false);more.focus();}});
+const dirtyPage=()=>!!$("#view [data-dirty=true]");
+window.addEventListener("beforeunload",ev=>{if(dirtyPage()){ev.preventDefault();ev.returnValue="";}});
+let currentHash="";
 function route() {
   if(addressChanged)return;
-  const v = ["#update","#backup","#ssl"].includes(location.hash) ? "settings" : location.hash.slice(1);
-  if(view==="routing" && v!=="routing" && $(".routing-desk [data-dirty=true]") &&
-    !confirm(i18n("صفحهٔ روتینگ را بدون ذخیرهٔ تغییرات ترک می‌کنید؟","Leave Routing without saving changes?"))){
-    history.replaceState(null,"","#routing");
+  const hash=location.hash;
+  const v = ["#update","#backup","#ssl"].includes(hash) ? "settings" :
+    ["#services","#tests"].includes(hash)?"routing":hash.slice(1);
+  if(currentHash!==hash && dirtyPage() &&
+    !confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?"))){
+    history.replaceState(null,"",currentHash);
     return;
   }
+  if(hash!==currentHash && view===v)$("#view").replaceChildren();
+  currentHash=hash;
+  if(v==="routing" && hash!=="#routing")selectedListener="";
+  else if(v==="routing"&&history.state?.listener!=null)selectedListener=history.state.listener;
   view = VIEWS.includes(v) ? v : "dashboard";
   $("#check-now").hidden = view==="settings" || view==="connect";
-  $$(".tabs a").forEach((a) => (a.dataset.view === view ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+  $$(".tabs a").forEach((a) => (a.dataset.view === (view==="connect"?"lanes":view) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
+  more.classList.toggle("current",["history","settings"].includes(view));
   if (S) render(true);
   window.scrollTo({ top: 0 });
 }
@@ -299,26 +330,21 @@ function render(force) {
   if (!S) return;
   updateIssues();
   const v = $("#view");
-  const hasForm = view === "connect" || view === "settings" || view === "routing" || view === "observe";
+  const hasForm = view === "lanes" || view === "connect" || view === "settings" || view === "routing" || view === "observe";
   if ((!force && hasForm) || (view==="routing" && $(".routing-desk",v))) { updateLive(); return; }
   closeMenu();
-  const fn = { dashboard: viewDashboard, observe:viewObserve, services: viewServices, tests: viewTests, connect: viewConnect, routing:viewRouting, history: viewHistory, settings: viewSettings }[view];
+  const fn = { dashboard: viewDashboard, observe:viewObserve, connect: viewConnect, lanes:()=>h("div",{class:"desk desk-routing"},deskTitle("paths",i18n("دالان‌ها","Lanes"),h("a",{class:"pill",href:"#connect"},i18n("راهنمای اتصال و دسترسی اصلی","Setup guide and main access"))),networkPanel("lanes")), routing:viewRouting, history: viewHistory, settings: viewSettings }[view];
   const previous = $(".svc-list", v);
-  const matrixOffset = $(".matrix-scroll",v)?.scrollLeft;
   const offset = previous?.scrollTop || 0;
   const focused = document.activeElement.dataset.serviceId;
   const action = document.activeElement.dataset.action;
-  if (view === "tests" && $(".access-page", v)) {
-    if (force || !$(".access-results", v).contains(document.activeElement)) drawAccess();
-  } else if (view === "services" && $(".services-page", v)) {
-    refreshServices();
+  if (view==="history" && $(".desk-history",v)) {
+    $(".desk-history",v).refreshLive();
   } else {
     v.replaceChildren(fn());
-    if(view==="history"&&pastIssues.length)v.prepend(netCard(i18n("مشکلات رفع‌شده در این نشست","Resolved this session"),...pastIssues.map(issueRow)));
   }
   const list = $(".svc-list", v);
   if (list && offset) list.scrollTop = offset;
-  if (view === "tests" && matrixOffset && $(".matrix-scroll",v)) $(".matrix-scroll",v).scrollLeft = matrixOffset;
   if (focused) $$("[data-service-id]", v).find(el => el.dataset.serviceId === focused && el.dataset.action === action)?.focus({preventScroll:true});
   $("#check-now").disabled = S.live.running;
   if (view === "dashboard") placePop();
@@ -326,18 +352,11 @@ function render(force) {
 function updateLive() {
   $("#check-now").disabled = S.live.running;
   $(".route-work")?.refreshLive?.();
+  $(".lane-list")?.refreshLive?.();
   $(".observatory")?.refreshLive?.();
   $(".certificate-panel")?.refreshLive?.();
 }
 
-function head(title, sub, ...tools) {
-  return h("header", { class: "chapter", "data-chapter": view },
-    view === "services" ? h("img",{class:"chapter-art",src:"bridge.svg",alt:""}) :
-    s("svg", {class:"chapter-art", viewBox:"0 0 460 180", "aria-hidden":"true"},
-      s("use", {href:"miniatures.svg#" + (view === "routing" ? "tests" : view)})),
-    h("div", {class:"chapter-copy"}, h("h1", {}, title), h("p", {}, sub),
-      tools.length ? h("div", { class: "head-tools" }, tools) : null));
-}
 
 /* ============================ dashboard ============================ */
 
@@ -351,27 +370,28 @@ function summaryLine() {
 
 function viewDashboard() {
   const host = S.host.hostname || i18n("این سرور","This server");
-  const open = S.exits.filter(x => x.enabled && liveExit(x.id).up).length;
+  const enabled = S.exits.filter(x=>x.enabled);
+  const open = enabled.filter(x => liveExit(x.id).up).length;
   const services = S.services.filter(x => x.enabled);
   const reachable = services.filter(x => liveSvc(x.id).state === "ok").length;
   const state = S.live.running ? "pending" : reachable && reachable === services.length ? "ok" : "warn";
   return h("div", {class:"citadel ancient royal"},
     h("header", {class:"road-hero"},
       h("div", {class:"road-copy"},
-        h("div", {class:"road-sign"}, i18n("شاه‌راه دروازه","DARVAZEH")),
+        h("div", {class:"road-sign"}, i18n("دروازه‌خانه","DARVAZEH")),
         h("h1", {}, i18n("دروازه‌ای به ارتباط آزاد","Your gateway to the web")),
         h("p", {}, i18n("مدیریت مستقل مسیر خروجی و ترافیک شبکه","Manage outbound routes and network traffic")),
         h("div", {class:"court-actions"},
           h("button", {class:"pill", type:"button", onclick:()=>openExit(null)}, icon("plus"), i18n("افزودن گذرگاه","Add exit")),
-          h("button", {class:"pill", type:"button", onclick:()=>location.hash="#connect"}, i18n("اتصال به 3x-ui","Connect to 3x-ui")))),
-      h("img", {src:"shahrah.svg", alt:"", class:"road-art"})),
+          h("a", {class:"pill",href:"#lanes"}, i18n("مدیریت دالان‌ها","Manage lanes")))),
+      h("img", {src:"dalan.svg", alt:"", class:"hall-art"})),
     h("div", {class:"road-report"},
       h("div", {class:"report-host", "data-status":state}, ltr(host), h("small", {}, summaryLine())),
-      h("a", {href:"#tests"}, h("b", {}, fa(open)+i18n(" از "," of ")+fa(S.exits.length)), i18n("گذرگاه باز","Exits online")),
+      h("a", {href:"#tests"}, h("b", {}, fa(open)+i18n(" از "," of ")+fa(enabled.length)), i18n("گذرگاه متصل","Exits online")),
       h("a", {href:"#tests"}, h("b", {}, fa(reachable)+i18n(" از "," of ")+fa(services.length)), i18n("سرویس در دسترس","Services available"))),
     resourcePanel(S.resources,true),
     h("section", {class:"passage-hall"}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۱","01")), h("h2", {}, i18n("گذرگاه‌ها","Exits")), h("small", {}, i18n("برای نمایش مسیر روی نقشه، گذرگاه را انتخاب کنید.","Select an exit to show its route on the map."))), exitRow()),
-    h("div", {class:"road-atlas"}, h("section", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۲","02")), h("h2", {}, i18n("اطلس راه‌ها","Route map"))), mapCard()), h("aside", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۳","03")), h("h2", {}, i18n("دیده‌بانی","Overview"))), gaugeCard(), servicesCard())));
+    h("div", {class:"road-atlas"}, h("section", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۲","02")), h("h2", {}, i18n("اطلس راه‌ها","Route map"))), mapCard()), h("aside", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۳","03")), h("h2", {}, i18n("دیده‌بانی","Overview"))), servicesCard())));
 }
 
 function exitMeta(x) {
@@ -665,39 +685,49 @@ function arc(a0, a1, r = 100, cx = 120, cy = 120) {
 function gaugeCard() {
   const on = S.services.filter((x) => x.enabled);
   const ok = on.filter((x) => liveSvc(x.id).state === "ok").length;
-  const f = on.length ? ok / on.length : 0;
+  const word = !on.length ? i18n("سرویسی روشن نیست","No services enabled") : i18n(`${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`,`${fa(ok)} of ${fa(on.length)} services available`);
+  return instrument("availability",i18n("وضعیت دسترسی","Availability"),on.length?100*ok/on.length:null,word);
+}
+
+function instrument(id,title,value,detail){
+  const pct=Number.isFinite(value)?Math.min(100,Math.max(0,Math.round(value))):null;
+  const f=pct/100;
+  const color=id==="availability"?"#6cd4b0":pct>=90?"#ff8876":pct>=75?"#ffca73":"#6cd4b0";
   const svg = s("svg", {viewBox:"0 0 320 184", "aria-hidden":"true"});
   const dial = s("g", {transform:"translate(160 155)"});
-  const brass = "url(#dial-brass)";
-  svg.append(s("defs",{},s("linearGradient",{id:"dial-brass",x2:"100%",y2:"35%"},
+  const brass = `url(#dial-${id})`;
+  svg.append(s("defs",{},s("linearGradient",{id:`dial-${id}`,x2:"100%",y2:"35%"},
     ...["#ab7139","#ffdf91","#c28c43","#ffe9ae","#b97c39"].map((color,i)=>
       s("stop",{offset:i/4,"stop-color":color})))),dial);
   for (const [radius,width] of [[146,3],[140,1],[117,1],[88,1],[75,1]]) {
     dial.append(s("path",{d:arc(Math.PI,0,radius,0,0),fill:"none",stroke:"#e2b375","stroke-width":width}));
   }
+  let minor="",majorTicks="";
   for (let i=0;i<=60;i++) {
     const major = i%6===0;
-    const tick = s("g",{transform:`rotate(${3*i-90})`},
-      s("path",{d:`M0-137V-${major?119:129}`,stroke:major?"#ffda90":"#c59c5f","stroke-width":major?2:1}));
-    if (major) tick.append(s("text",{y:-99,fill:"#ffe3ad","text-anchor":"middle","font-size":13,
-      transform:`rotate(${90-3*i} 0 -103)`},fa(i/6*10)));
-    dial.append(tick);
+    const a=i*Math.PI/60;
+    const point=r=>`${(-r*Math.cos(a)).toFixed(2)} ${(-r*Math.sin(a)).toFixed(2)}`;
+    const tick=`M${point(137)}L${point(major?119:129)}`;
+    if(major){
+      majorTicks+=tick;
+      dial.append(s("text",{x:-103*Math.cos(a),y:4-103*Math.sin(a),fill:"#ffe3ad","text-anchor":"middle","font-size":13},fa(i/6*10)));
+    }else minor+=tick;
   }
+  dial.append(s("path",{d:minor,stroke:"#c59c5f"}),s("path",{d:majorTicks,stroke:"#ffda90","stroke-width":2}));
   dial.append(s("path",{d:arc(Math.PI,0,81,0,0),fill:"none",stroke:"#365b58","stroke-width":7}));
   dial.append(s("path",{d:"M-154 8H154",stroke:"#dcad6c","stroke-width":3}));
-  if (on.length) {
-    if (f) dial.append(s("path",{d:arc(Math.PI,Math.PI*(1-f),81,0,0),fill:"none",stroke:"#6cd4b0","stroke-width":7}));
+  if (pct!==null) {
+    if (f) dial.append(s("path",{d:arc(Math.PI,Math.PI*(1-f),81,0,0),fill:"none",stroke:color,"stroke-width":7}));
     dial.append(s("path",{d:"M-8 0L0-93 8 0Z M-4-116L0-132 4-116Z",transform:`rotate(${180*f-90})`,fill:brass,stroke:"#523514"}));
   }
   dial.append(
     s("path",{d:"M-55 19V0A55 55 0 0 1 55 0V19Z",fill:"#102f33",stroke:brass,"stroke-width":4}),
     s("path",{d:"M-49 11V0A49 49 0 0 1 49 0V11",fill:"none",stroke:"#a97c41"}));
-  const word = !on.length ? i18n("سرویسی روشن نیست","No services enabled") : i18n(`${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`,`${fa(ok)} of ${fa(on.length)} services available`);
-  return h("section", { class: "card gauge-card", "aria-label": i18n("وضعیت دسترسی","Availability") },
-    h("h2", { class: "card-title" }, i18n("وضعیت دسترسی","Availability")),
+  return h("section", { class: "card gauge-card", "aria-label":title },
+    h("h2", { class: "card-title" },title),
     h("div", { class: "gauge" }, svg,
-      h("div", { class: "gauge-num" }, ltr(on.length ? fa(Math.round(f*100))+i18n("٪","%") : "—"))),
-    h("p", {class:"dial-caption"},word));
+      h("div", { class: "gauge-num" }, ltr(pct===null?"—":fa(pct)+i18n("٪","%")))),
+    h("p", {class:"dial-caption"},detail));
 }
 
 function serviceStatus(sv) {
@@ -780,7 +810,7 @@ function serviceEntry(sv, query) {
         order.length>2 ? " +"+fa(order.length-2) : null) :
         h("small",{},sv.pin ? name(sv.pin) : i18n("تنظیم اولویت‌ها","Set priorities"))),
     h("div",{class:"service-actions"},
-      h("button",{...manage,class:"pill","data-action":"settings","aria-label":i18n("ویرایش ","Edit ")+sv.name},i18n("ویرایش","Edit")),
+      h("button",{...manage,class:"pill","data-action":"test",onclick:()=>$(".route-work").testService(sv),"aria-label":i18n("آزمایش مسیر ","Test route for ")+sv.name},i18n("آزمایش","Test")),
       h("label",{class:"switch"},h("input",{type:"checkbox",checked:sv.enabled,"data-service-id":sv.id,
         "data-action":"toggle","aria-label":i18n("فعال بودن ","Enable ")+sv.name,
         onchange:async ev=>{
@@ -820,9 +850,9 @@ function viewServices() {
     $(".service-count",page).focus({preventScroll:true});
   };
   const page = h("section", {class:"services-page","data-page":"1"},
-    head(i18n("مسیر سرویس‌ها","Service routes"), i18n("مسیر هر سرویس را بررسی کنید و دامنه‌ها و اولویت خروجی‌ها را تغییر دهید.","Check each service, edit domains and set exit priorities."),
-      h("button", {class:"pill", type:"button", onclick:()=>openService(null)}, icon("plus"), i18n("افزودن سرویس","Add service")),
-      h("button", {class:"pill", type:"button", onclick:()=>location.hash="#tests"}, i18n("جدول دسترسی","Access table"))),
+    netRow(netButton(i18n("＋ افزودن سرویس","＋ Add service"),()=>openService(null),true),
+      netButton(i18n("مقایسه گذرگاه‌ها","Compare exits"),()=>$(".route-work").compare(true)),
+      netNote(i18n("برای ویرایش دامنه‌ها نام سرویس را انتخاب کنید. تغییرات سرویس روی همهٔ ورودی‌های عمومی اعمال می‌شود.","Select a service name to edit domains. Service changes affect all standard inputs."))),
     h("section",{class:"service-register card"},
       h("div",{class:"service-tools field"},
         h("input",{type:"search", placeholder:i18n("جست‌وجوی نام، دامنه یا خروجی…","Search name, domain or exit\u2026"), "aria-label":i18n("جست‌وجوی سرویس","Search services"),oninput:reset}),
@@ -1049,6 +1079,7 @@ function openPriority(sv) {
 
 function orderEditor(sv, order, changed) {
   const list = h("div", {class:"order-list"});
+  let dragging=-1;
   function draw(focusId) {
     const all = [...order.map(exitOf).filter(Boolean), ...S.exits.filter(x => !order.includes(x.id))];
     fill(list, all.map(x => {
@@ -1060,7 +1091,16 @@ function orderEditor(sv, order, changed) {
         [order[i], order[i+step]] = [order[i+step], order[i]];
         draw(x.id);
       }
-      return h("div", {class:"order-row" + (picked ? " chosen" : "")},
+      return h("div", {class:"order-row" + (picked ? " chosen" : ""),draggable:String(picked),
+        ondragstart:e=>{if(picked){dragging=i;e.dataTransfer.setData("text/plain",x.name);}},
+        ondragover:e=>{if(picked && dragging>=0)e.preventDefault();},
+        ondragend:()=>dragging=-1,
+        ondrop:e=>{
+          if(!picked || dragging<0)return;
+          e.preventDefault();
+          const [id]=order.splice(dragging,1);
+          order.splice(i,0,id);dragging=-1;draw(id);
+        }},
         h("button", {type:"button", "data-order":x.id, "aria-pressed":String(picked),
           onclick:()=>{ if (picked) order.splice(i,1); else order.push(x.id); draw(x.id); }},
           h("b", {}, picked ? fa(i+1) : "+"), h("span", {}, x.name, measuredIP(x.id), h("small", {}, status))),
@@ -1091,9 +1131,7 @@ function viewTests() {
   }},access.compare?i18n("نمای فهرست","List view"):i18n("مقایسهٔ خروجی‌ها","Compare exits"));
   drawAccess(results);
   return h("div",{class:"access-page"},
-    head(i18n("جدول دسترسی","Access table"),i18n("مسیر فعال هر سایت را ببینید و خروجی‌های جایگزین را به ترتیب بچینید.","Check each site\u2019s route and order its backup exits."),
-      h("button",{class:"pill",type:"button",onclick:()=>openService(null)},i18n("افزودن سایت","Add site")),
-      h("button",{class:"pill",type:"button",onclick:()=>location.hash="#services"},i18n("مدیریت سرویس‌ها","Manage services"))),
+    netRow(netButton(i18n("بازگشت به سرویس‌ها","Back to services"),()=>$(".route-work").compare(false))),
     h("section",{class:"card test-panel"},h("div",{class:"access-tools field"},search,filter,compare),results));
 }
 
@@ -1194,22 +1232,57 @@ function comparison(services) {
 
 /* ============================ connect ============================ */
 
+function deskTitle(icon,title,...actions){
+  return h("header",{class:"desk-title"},
+    h("img",{class:"hall-art",src:"dalan.svg#"+(view==="lanes"?"routing":view),alt:""}),
+    h("div",{class:"hall-caption"},h("div",{class:"hall-heading"},routeIcon(icon),h("h1",{},title)),...actions));
+}
+
+function deskSearch(label,cls){
+  return h("input",{class:"desk-search "+cls,type:"search",placeholder:label,"aria-label":label,autocomplete:"off"});
+}
+
 function controlPage(title,banner,sections){
   const nav=h("nav",{class:"control-nav","aria-label":title});
   const body=h("div",{class:"control-body"});
   function show(index){
+    if(index<0||index>=sections.length)index=0;
+    if(nav.isConnected){currentHash="#"+view;history.replaceState({section:index},"",currentHash);}
     sections.forEach(([, ,node],i)=>{
       node.hidden=i!==index;
       nav.children[i].setAttribute("aria-pressed",String(i===index));
     });
+    sections[index][2].activate?.();
   }
   sections.forEach(([label,key,node],i)=>{
     nav.append(h("button",{type:"button",onclick:()=>show(i)},routeIcon(key),label));
     body.append(node);
   });
-  const initial=location.hash==="#update" ? sections.length-1 : location.hash==="#backup" ? sections.length-2 : location.hash==="#ssl" ? sections.length-3 : 0;
+  const initial=location.hash==="#update" ? sections.length-1 : location.hash==="#backup" ? sections.length-2 : location.hash==="#ssl" ? sections.length-3 : history.state?.section||0;
   show(takePanelIndex(sections.length,initial));
-  return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title)),
+  if(view==="settings"){
+    const search=deskSearch(i18n("جست‌وجوی تنظیمات","Search settings"),"settings-search");
+    const empty=netNote(i18n("بخشی پیدا نشد.","No matching sections."));
+    empty.hidden=true;
+    function filter(){
+      const term=search.value.trim().toLowerCase();
+      sections.forEach(([label,,node],i)=>{
+        const words=[label,...$$("h2,h3,summary,label>span,.toggle-row b,label:has(>input[type=checkbox])",node).map(el=>el.textContent)];
+        nav.children[i].hidden=!words.some(word=>word.toLowerCase().includes(term));
+      });
+      empty.hidden=!!$("button:not([hidden])",nav);
+    }
+    search.oninput=filter;
+    search.onkeydown=e=>{
+      if(e.key==="Enter")$("button:not([hidden])",nav)?.click();
+    };
+    nav.addEventListener("click",()=>{search.value="";filter();});
+    return h("div",{class:"control-page desk desk-settings"},deskTitle("settings",title,banner),
+      h("div",{class:"control-layout"},h("div",{class:"settings-index"},search,nav,empty),body));
+  }
+  if(view==="observe")return h("div",{class:"control-page desk desk-observe"},
+    deskTitle("test",title),banner,h("div",{class:"control-layout"},nav,body));
+  return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title),h("a",{href:"#lanes",class:"pill"},i18n("بازگشت به دالان‌ها","Back to lanes"))),
     banner,h("div",{class:"control-layout"},nav,body));
 }
 
@@ -1284,14 +1357,14 @@ function viewConnect() {
     form.user.required=external||!!form.pass.value;
     form.pass.required=external||!!form.user.value;
   }
-  form.oninput=access;
+  form.oninput=()=>{form.dataset.dirty="true";access();};
   access();
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     if(local && form.listen.value!==p.listen && !confirm(i18n("دسترسی عمومی به پروکسی فعال شود؟","Allow public proxy access?")))return;
     act(form.querySelector("[type=submit]"), () => api("PUT", "proxy", {
       listen: form.listen.value, port: Number(form.port.value), user: form.user.value.trim(), pass: form.pass.value,
-    }), i18n("پروکسی ذخیره شد","Proxy saved"));
+    }).then(()=>form.dataset.dirty="false"), i18n("پروکسی ذخیره شد","Proxy saved"));
   });
 
   const credentials=p.user?`${encodeURIComponent(p.user)}:${encodeURIComponent(p.pass)}@`:"";
@@ -1301,41 +1374,295 @@ function viewConnect() {
       netRow(netButton(i18n("کپی نشانی","Copy address"),()=>copy(addr),true),...["socks5","http"].map(proto=>
         netButton(i18n("کپی ","Copy ")+proto.toUpperCase(),()=>copy(`${proto}://${credentials}${addr}`)))),
       p.user&&h("small",{},i18n("لینک‌های SOCKS5 و HTTP شامل رمز هستند.","SOCKS5 and HTTP links contain the password."))),
-    s("svg",{viewBox:"0 0 460 180","aria-hidden":"true"},s("use",{href:"miniatures.svg#connect"})));
+    h("img",{class:"hall-art",src:"dalan.svg",alt:""}));
   return controlPage(i18n("اتصال به دروازه","Connect to DARVAZEH"),banner,[...connectionGuide(p),
     [i18n("دسترسی اصلی","Main access"),"rules",netCard(i18n("دسترسی به پروکسی اصلی","Main proxy access"),
-      netNote(i18n("تغییر پورت یا مشخصات ورود را در برنامه‌های متصل هم اعمال کنید. برای اتصال محلی بدون احراز هویت، هر دو فیلد ورود را خالی بگذارید.","Update connected apps when changing ports or credentials. Leave both fields blank for local access without authentication.")),notes,form)],
-    [i18n("مدیریت پورت‌ها","Manage ports"),"stats",networkPanel("connect")]]);
+      netNote(i18n("تغییر پورت یا مشخصات ورود را در برنامه‌های متصل هم اعمال کنید. برای اتصال محلی بدون احراز هویت، هر دو فیلد ورود را خالی بگذارید.","Update connected apps when changing ports or credentials. Leave both fields blank for local access without authentication.")),notes,form)]]);
 }
 
 /* ============================ history ============================ */
 
 function viewHistory() {
-  const evs = S.live.events || [];
-  const ol = h("ol", { class: "timeline" });
-  let lastDay = "";
-  for (const e of evs) {
-    const d = day(e.at);
-    ol.append(h("li", { class: e.kind === "switch" ? "switch-ev" : e.kind },
-      h("time", { datetime: e.at }, clock(e.at)),
-      h("span", { class: "tl-mark" }, h("i")),
-      h("div", { class: "tl-body" }, e.text, d !== lastDay ? h("small", {}, d) : null)));
-    lastDay = d;
+  const kinds=new Map([["all",i18n("همه","All")],["switch",i18n("تغییر مسیر","Route changes")],
+    ["rotate",i18n("تغییر IP","IP changes")],["down",i18n("قطعی","Outages")],
+    ["error",i18n("خطا","Errors")],["info",i18n("اطلاع","Info")]]);
+  const query=deskSearch(i18n("جست‌وجو در وقایع","Search events"),"event-search");
+  const filters=h("div",{class:"event-filters"}),list=h("div",{class:"event-list"});
+  const count=h("span",{role:"status"}),resolved=h("div");
+  let current="all",signature;
+  for(const [kind,label] of kinds){
+    filters.append(h("button",{type:"button","data-kind":kind,onclick:()=>{current=kind;draw();}},label,h("b")));
   }
-  return h("div", {},
-    head(i18n("دفتر وقایع","Events"), i18n("تغییر مسیرها، نشانی‌های تازه و خطاهای شبکه به ترتیب زمان.","Route changes, new IPs and network errors in chronological order.")),
-    h("section", { class: "card chronicle" },
-      h("h2", {class:"card-title"}, i18n("رویدادهای شبکه","Network events"),h("span",{class:"event-count"},fa(evs.length)+i18n(" رویداد"," events"))),
-      evs.length ? ol : h("p", { class: "empty" }, i18n("هنوز رویدادی ثبت نشده است. تغییر مسیرها و نشانی‌های تازه اینجا نمایش داده می‌شوند.","No events yet. Route changes and new addresses will appear here."))));
+  function draw(){
+    const events=S.live.events||[],term=query.value.trim().toLowerCase();
+    const matches=events.filter(e=>e.text.toLowerCase().includes(term));
+    const kindOf=e=>kinds.has(e.kind)?e.kind:"info";
+    for(const button of filters.children){
+      const key=button.dataset.kind;
+      button.setAttribute("aria-pressed",String(current===key));
+      $("b",button).textContent=fa(matches.filter(e=>key==="all"||kindOf(e)===key).length);
+    }
+    const rows=matches.filter(e=>current==="all"||kindOf(e)===current);
+    count.textContent=fa(rows.length)+i18n(" رویداد"," events");
+    list.replaceChildren();
+    let date;
+    for(const e of rows){
+      const next=day(e.at),kind=kindOf(e);
+      if(date!==next)list.append(h("h2",{},date=next));
+      list.append(h("div",{class:"event-row","data-kind":kind},
+        h("time",{datetime:e.at},clock(e.at)),h("strong",{},kinds.get(kind)),h("bdi",{dir:"auto"},e.text)));
+    }
+    if(!rows.length)list.append(h("p",{class:"empty"},events.length?
+      i18n("رویدادی با این فیلتر پیدا نشد.","No matching events."):
+      i18n("هنوز رویدادی ثبت نشده است. تغییر مسیرها و نشانی‌های تازه اینجا نمایش داده می‌شوند.","No events yet. Route changes and new addresses will appear here.")));
+  }
+  query.oninput=draw;
+  const page=h("div",{class:"desk desk-history"},deskTitle("history",i18n("وقایع‌نامه","Events"),count),
+    h("section",{class:"event-book"},h("div",{class:"event-tools"},query,filters),list),resolved);
+  page.refreshLive=()=>{
+    const next=JSON.stringify([S.live.events,new Date().toDateString(),pastIssues[0]?.end]);
+    if(next===signature)return;
+    signature=next;
+    draw();
+    fill(resolved,pastIssues.length?netCard(i18n("مشکلات رفع‌شده در این نشست","Resolved this session"),...pastIssues.map(issueRow)):null);
+  };
+  page.refreshLive();
+  return page;
 }
 
 /* ============================ settings ============================ */
 
+function telegramBackups(root,stamp){
+  const hours=netInput(0,"24","number");
+  Object.assign(hours,{id:"backup-hours",min:"0",max:"720",step:"1",required:true,disabled:true});
+  const pass=netInput("","","password"),phrase=netInput("","","password"),repeat=netInput("","","password");
+  pass.autocomplete="current-password";
+  phrase.autocomplete=repeat.autocomplete="new-password";
+  const report=netOutput(),out=netOutput();
+  function show(data){
+    hours.disabled=false;
+    hours.value=data.hours;
+    report.textContent=data.hours?[
+      i18n("ارسال بعدی: ","Next delivery: ")+stamp(data.next*1000),
+      data.sent?i18n("آخرین ارسال: ","Last sent: ")+stamp(data.sent*1000):"",
+      data.failed?i18n("آخرین ارسال موفق نبود.","Last delivery failed."):""
+    ].filter(Boolean).join(" · "):i18n("ارسال خودکار خاموش است.","Automatic delivery is off.");
+    update();
+  }
+  const keys=netRow(netField(i18n("رمز پشتیبان · حداقل ۱۲ نویسه","Backup passphrase · 12+ characters"),phrase),
+    netField(i18n("تکرار رمز پشتیبان","Repeat passphrase"),repeat));
+  function update(){keys.hidden=hours.valueAsNumber===0;}
+  hours.oninput=update;
+  update();
+  const box=netCard(i18n("پشتیبان خودکار تلگرام","Automatic Telegram backups"),
+    netNote(i18n("فقط به شناسهٔ خصوصی دریافت اعلان ارسال می‌شود. ابتدا همان شناسه را با نقش مدیر جفت کنید. فایل شامل تنظیمات و کلیدهاست؛ رمز جداگانه را خارج از تلگرام نگه دارید. این برنامه پس از راه‌اندازی مجدد ادامه دارد.","Pair the notification chat as an administrator first. Only that private chat receives the encrypted settings and keys. Keep the separate passphrase outside Telegram. The schedule survives restarts.")),
+    report,netField(i18n("فاصلهٔ ارسال به ساعت · ۱ تا ۷۲۰، صفر برای توقف","Interval in hours · 1–720, zero to stop"),hours),
+    keys,netField(i18n("رمز فعلی پنل","Current panel password"),pass),
+    netAction(i18n("ذخیره زمان‌بندی پشتیبان","Save backup schedule"),out,async()=>{
+      if(hours.disabled||!hours.reportValidity())throw Error(i18n("فاصله را بررسی کنید.","Check the interval."));
+      if(root.dataset.dirty==="true")throw Error(i18n("ابتدا تغییرات مشترک را ذخیره کنید.","Save shared changes first."));
+      const n=hours.valueAsNumber;
+      if(!pass.value || (n&&(phrase.value.trim().length<12||phrase.value!==repeat.value||phrase.value===pass.value)))
+        throw Error(i18n("رمز پنل و دو نسخهٔ یکسان از رمز جداگانهٔ پشتیبان لازم است.","Enter your panel password and a matching, separate backup passphrase."));
+      try{
+        show(await api("POST","backup-schedule",{hours:n,pass:pass.value,phrase:n?phrase.value:""}));
+        box.dataset.dirty="false";
+        return i18n("ذخیره شد","Saved");
+      }finally{pass.value=phrase.value=repeat.value="";}
+    },true),out);
+  box.oninput=()=>box.dataset.dirty="true";
+  box.reload=()=>api("GET","backup-schedule").then(show).catch(err=>report.textContent=err.message);
+  box.reload();
+  return box;
+}
+
+function routeControls(){
+  const root=h("div",{class:"stack",id:"route-controls"});
+  let group="health";
+  root.section=key=>{
+    const wrapper=h("div",{class:"stack"},key==="geo"&&geoPanel());
+    wrapper.activate=()=>{group=key;wrapper.prepend(root);root.showGroup?.();};
+    return wrapper;
+  };
+  const size=n=>`${(n/1048576).toFixed(2)} MiB`;
+  const stamp=t=>new Date(t).toLocaleString(LANG==="en"?"en-GB":"fa-IR");
+  async function load(){
+    const status=netOutput();
+    try{
+      const {controls:c,token_set,routes,history,peers=[]}=await api("GET","controls");
+      const toggle=(key,fa,en)=>h("label",{},h("input",{type:"checkbox",checked:c[key],onchange:e=>c[key]=e.target.checked})," ",i18n(fa,en));
+      const token=netInput("",token_set?i18n("خالی = حفظ توکن","Blank keeps token"):"123456:…","password");
+      const chat=netInput(c.chat,"-100…");
+      const language=netSelect([["fa","فارسی"],["en","English"]],c.bot_language||"fa");
+      language.id="bot-language";
+      const schedule=telegramBackups(root,stamp);
+      const recipient=netInput("",i18n("شناسه عددی خصوصی","Private numeric ID"));
+      const role=netSelect([["viewer",i18n("فقط مشاهده","View only")],["admin",i18n("مدیر","Administrator")]]);
+      const sessions=h("div",{class:"stack"});
+      const pairing=netOutput();
+      let expiry;
+      async function listUsers(){
+        try{
+          const users=await api("GET","telegram-sessions");
+          const guide=pairing.querySelector(".pair-guide");
+          if(guide&&users.some(u=>u.chat===guide.dataset.chat&&u.paired)){
+            clearTimeout(expiry);
+            pairing.textContent=i18n("اتصال برقرار شد. اکنون می‌توانید از دکمه‌های ربات استفاده کنید.","Paired. You can now use the bot buttons.");
+          }
+          fill(sessions,users.map(u=>netRow(ltr(u.chat),u.role==="viewer"?i18n("مشاهده","Viewer"):i18n("مدیر","Admin"),
+            u.paired?i18n("متصل","Paired"):i18n("در انتظار","Pending"),netButton(i18n("لغو دسترسی","Revoke"),async()=>{
+              if(!confirm(i18n("دسترسی لغو شود؟ لغو دسترسی مدیر دریافت اعلان، ارسال پشتیبان را نیز متوقف می‌کند.","Revoke access? Revoking the notification owner also stops scheduled backups.")))return;
+              try{await api("POST","telegram-revoke",{chat:u.chat});pairing.replaceChildren();await listUsers();if(schedule.dataset.dirty!=="true")schedule.reload();}
+              catch(err){pairing.textContent=err.message;}
+            },"danger"))));
+        }catch(err){sessions.textContent=err.message;}
+      }
+      const svc=netSelect(S.services.map(x=>[x.id,x.name]));
+      const fields=h("div",{class:"stack"});
+      const modes=[["",i18n("پیش‌فرض","Default")],["allow",i18n("مجاز روی مسیر سرویس","Allow on service route")],["block",i18n("مسدود","Block")]];
+      function selectService(){
+        const id=svc.value;
+        if(!id)return;
+        const rule=c.rules[id]||{};
+        const path=netInput(rule.path,"/v1/models"),codes=netInput((rule.expected||[]).join(","),"200,401");
+        const udp=netSelect(modes,rule.udp),quic=netSelect(modes,rule.quic);
+        function edit(){
+          c.rules[id]={path:path.value.trim(),expected:codes.value.trim()?codes.value.split(",").map(Number):[],udp:udp.value,quic:quic.value};
+        }
+        for(const el of [path,codes,udp,quic])el.oninput=edit;
+        fields.replaceChildren(netNote(S.services.find(x=>x.id===id)?.domains?.[0]||""),
+          netField(i18n("مسیر آزمون HTTPS","HTTPS probe path"),path),
+          netField(i18n("کدهای HTTP قابل قبول","Accepted HTTP statuses"),codes),
+          netRow(netField("UDP",udp),netField("QUIC",quic)),
+          netNote(i18n("مسیر و کد خالی یعنی آزمون اصلی. تشخیص QUIC به بستهٔ آغازین نسخهٔ ۱ یا ۲ و نام سرویس نیاز دارد.","Leave path and codes blank for built-in checks. QUIC detection needs a v1/v2 Initial header and a service hostname.")));
+      }
+      svc.onchange=selectService;selectService();
+      const limits=S.exits.map(x=>{
+        const u=history.usage[x.id]||{day:0,month:0};
+        return h("details",{},h("summary",{},x.name),...["day","month"].map(k=>{
+          const cap=c.limits[x.id]?.[k]||0;
+          const input=netInput(cap/1048576,"0","number");
+          input.min=0;input.step="any";input.max=8589934591;input.required=true;
+          input.oninput=()=>{(c.limits[x.id]??={})[k]=Math.round(input.valueAsNumber*1048576);};
+          const remaining=cap?" · "+i18n("مانده ","Remaining ")+size(Math.max(0,cap-u[k])):"";
+          return netField((k==="day"?i18n("روزانه","Daily"):i18n("ماهانه","Monthly"))+" · "+size(u[k])+remaining,input);
+        }));
+      });
+      const test=netButton(i18n("آزمون تنظیمات ذخیره‌شده","Test saved settings"),async()=>{
+        try{await api("POST","telegram-test",{});status.textContent=i18n("ارسال شد","Sent");}
+        catch(err){status.textContent=err.message;}
+      });
+      const button=h("button",{class:"pill dark",type:"submit"},i18n("ذخیره تغییرات مشترک","Save shared changes"));
+      const form=h("form",{class:"stack"},
+        netCard(i18n("پایداری مسیر","Route stability"),
+          toggle("fast","سوییچ سریع با جایگزین سالم (۲٫۵ ثانیه)","Fast failover with a healthy alternate (2.5 s)"),
+          toggle("standby","بررسی خروجی آماده‌به‌کار","Check standby exits"),
+          toggle("recovery","بازیابی خودکار WireGuard","Automatic WireGuard recovery"),
+          toggle("stable","بازگشت پس از دو موفقیت و ۳۰ ثانیه پایداری","Return after two successes and 30 s of stability")),
+        netCard(i18n("سیاست سرویس","Service policy"),netField(i18n("سرویس","Service"),svc),fields),
+        netCard(i18n("سقف مصرف هر خروجی (MiB)","Exit limits (MiB)"),
+          netNote(i18n("مجموع ارسال و دریافت. صفر یعنی نامحدود. بازنشانی نیمه‌شب UTC هر روز یا روز اول ماه.","Upload plus download. Zero is unlimited. Resets at midnight UTC daily or on the first of the month.")),...limits),
+        netCard(i18n("اعلان تلگرام","Telegram alerts"),
+          netField(i18n("زبان دکمه‌ها، پیام‌ها و هشدارهای ربات","Bot buttons, messages and alerts"),language),
+          toggle("telegram","اعلان قطعی، بازیابی و تغییر IP","Notify on outages, recovery and IP changes"),
+          toggle("bot_admin","مدیریت با ربات در گفت‌وگوی خصوصی","Private bot administration"),
+          netNote(i18n("ربات اختصاصی و شناسه عددی خود را وارد و ذخیره کنید. پس از هر راه‌اندازی، کد اتصال را ظرف دو دقیقه در گفت‌وگوی خصوصی ربات بفرستید. کد جدید اتصال قبلی را لغو می‌کند.","Save your dedicated bot and numeric private chat ID. After each restart, send the pairing command privately within two minutes. A new code revokes the previous session.")),
+          netField("Bot token",token),netField(i18n("Chat ID دریافت اعلان","Notification chat ID"),chat),toggle("clear_token","پاک کردن توکن","Remove token"),test),
+        netCard(i18n("فهرست ایران برای دالان‌ها","Iranian prefixes for lanes"),
+          toggle("iran_updates","به‌روزرسانی روزانه از RIPEstat","Update daily from RIPEstat"),
+          netButton(i18n("به‌روزرسانی اکنون","Update now"),async()=>{
+            try{const r=await api("POST","iran-update",{});status.textContent=`IPv4: ${r.v4} · IPv6: ${r.v6} · ${r.date}`;}
+            catch(err){status.textContent=err.message;}
+          })),
+        netRow(button,status));
+      form.oninput=()=>{root.dataset.dirty="true";status.textContent=i18n("تغییرات پایداری، تلگرام و بانک ایران با هم ذخیره می‌شوند.","Stability, Telegram and Iran list changes are saved together.");};
+      form.onsubmit=async ev=>{
+        ev.preventDefault();button.disabled=true;
+        try{
+          await api("POST","controls",{...c,bot_language:language.value,token:token.value.trim(),chat:chat.value.trim()});
+          if(schedule.dataset.dirty!=="true")schedule.reload();
+          token.value="";root.dataset.dirty="false";status.textContent=i18n("ذخیره شد","Saved");
+          pairing.replaceChildren();
+          if(group==="telegram")listUsers();
+          c.clear_token=false;
+          $$("input[type=checkbox]",form.children[3]).at(-1).checked=false;
+        }catch(err){status.textContent=err.message;}
+        finally{button.disabled=false;}
+      };
+      const metric=x=>x?`${routeName(x.id)} · ${x.ms} ms · ${x.reliability==null?"—":Math.round(100*x.reliability)+"%"} · ${i18n("هزینه","Cost")} ${x.cost} · ${stamp(x.at)}`:"—";
+      const report=netCard(i18n("وضعیت مسیرها","Route status"),
+        ...peers.map(p=>netNote(`${routeName(p.id)} · ${i18n("آخرین دست‌دهی موفق","Last successful handshake")}: ${p.handshake?stamp(p.handshake*1000):"—"}`)),
+        netNote(i18n("هزینهٔ کمتر بهتر است. امتیاز هوشمند تأخیر، پایداری، سرعت و قطعی اخیر را لحاظ می‌کند.","Lower cost is better. Smart scoring considers latency, reliability, speed and recent failures.")),
+        ...routes.map(r=>h("details",{},h("summary",{},S.services.find(x=>x.id===r.service)?.name||r.service),
+          netNote(metric(r.selected)),netNote(i18n("جایگزین: ","Alternate: ")+metric(r.standby)))));
+      const logs=netCard(i18n("تاریخچهٔ قطعی‌ها","Outage history"),
+        ...history.incidents.reverse().map(x=>netNote(`${stamp(x.start*1000)} · ${x.service} · ${routeName(x.exit)} → ${x.replacement?routeName(x.replacement):"—"} · ${x.reason} · ${x.end?stamp(x.end*1000)+" ("+(x.end-x.start)+" s)":i18n("ادامه دارد","Ongoing")}`)));
+      if(!history.incidents.length)logs.append(netNote(i18n("قطعی ثبت نشده است.","No outages recorded.")));
+      const members=netCard(i18n("کاربران ربات","Bot users"),
+        netNote(i18n("برای فعال شدن دکمه‌های ربات، شناسهٔ عددی حساب تلگرام و نقش کاربر را انتخاب کنید و «دریافت کد اتصال» را بزنید. دریافت اعلان به‌تنهایی دسترسی نمی‌دهد.","To use the bot buttons, enter the Telegram user’s numeric ID, choose a role and select “Pair bot”. Receiving alerts alone does not grant access.")),
+        netNote(i18n("حداکثر ۸ کاربر. مدیر می‌تواند مسیرها را تغییر دهد. پس از راه‌اندازی مجدد سرور، هر کاربر باید دوباره متصل شود.","Up to 8 users. Admins can change routes. Each user must pair again after a server restart.")),
+        netRow(netField("Chat ID",recipient),netField(i18n("نقش","Role"),role)),
+        netAction(i18n("دریافت کد اتصال","Pair bot"),pairing,async()=>{
+          if(root.dataset.dirty==="true")throw Error(i18n("ابتدا تغییرات را ذخیره کنید.","Save changes first."));
+          const id=recipient.value.trim();
+          if(!/^[1-9]\d*$/.test(id))throw Error(i18n("شناسه خصوصی وارد کنید.","Enter a private chat ID."));
+          if(role.value==="admin"&&!confirm(i18n("دسترسی مدیریت مسیرها برای ","Grant route administration to ")+id+"?"))return i18n("لغو شد","Cancelled");
+          const deadline=Date.now()+120000;
+          const {code}=await api("POST","telegram-pair",{chat:id,role:role.value});
+          clearTimeout(expiry);
+          const command="/pair "+code;
+          const line=h("code",{dir:"ltr"},command);
+          const feedback=netOutput();
+          const expire=()=>{
+            if(pairing.contains(line))pairing.textContent=i18n("مهلت کد تمام شد. اگر هنوز متصل نشده‌اید، کد جدید بگیرید.","Code expired. Request a new one if you haven’t paired yet.");
+          };
+          const button=netButton(i18n("کپی دستور","Copy command"),async()=>{
+            if(Date.now()>=deadline)return expire();
+            try{
+              await navigator.clipboard.writeText(command);
+              feedback.textContent=i18n("کپی شد. حالا دستور را در چت خصوصی ربات بچسبانید و بفرستید.","Copied. Paste and send it in the bot’s private chat.");
+            }catch{
+              if(!line.isConnected)return;
+              window.getSelection()?.selectAllChildren(line);
+              feedback.textContent=i18n("کپی خودکار ممکن نشد. دستور انتخاب‌شده را دستی کپی کنید.","Automatic copy failed. Copy the selected command manually.");
+            }
+          },true);
+          const guide=h("div",{class:"pair-guide"},
+            h("strong",{},i18n("اتصال حساب تلگرام با شناسهٔ ","Pair Telegram account "),ltr(id)),
+            h("p",{},i18n("صاحب این شناسه باید ظرف ۲ دقیقه فقط دستور زیر را در گفت‌وگوی خصوصی ربات بفرستد. شناسه را به پیام اضافه نکنید و کد را در گروه نفرستید.","Within 2 minutes, the account owner must send only the command below in the bot’s private chat. Leave out the chat ID and never share the code in a group.")),
+            netRow(line,button),feedback,
+            netNote(i18n("پس از پاسخ ربات، «تازه‌سازی کاربران» را بزنید. وضعیت باید از «در انتظار» به «متصل» تغییر کند.","After the bot replies, select “Refresh users”. The status should change from “Pending” to “Paired”.")));
+          guide.dataset.chat=id;
+          expiry=setTimeout(expire,Math.max(0,deadline-Date.now()));
+          listUsers();
+          return guide;
+        }),pairing,netButton(i18n("تازه‌سازی کاربران","Refresh users"),listUsers),sessions);
+      root.replaceChildren(form,members,schedule,report,logs,netButton(i18n("بارگذاری مجدد تنظیمات و گزارش","Reload saved settings and report"),()=>{
+        if((root.dataset.dirty!=="true"&&schedule.dataset.dirty!=="true")||confirm(i18n("تغییرات کنار گذاشته شود؟","Discard changes?")))load();
+      }));
+      root.dataset.dirty="false";
+      root.showGroup=()=>{
+        ["health","health","health","telegram","geo"].forEach((key,i)=>form.children[i].hidden=key!==group);
+        report.hidden=logs.hidden=group!=="health";
+        schedule.hidden=members.hidden=group!=="telegram";
+        if(!members.hidden)listUsers();
+        if(root.dataset.dirty!=="true")status.replaceChildren();
+      };
+      root.showGroup();
+    }catch(err){root.replaceChildren(netNote(err.message),netButton(i18n("تلاش دوباره","Retry"),load));}
+  }
+  load();
+  return root;
+}
+
 function backupPanel(){
+  const phrase=netInput("","","password"),unlock=netInput("","","password");
+  phrase.minLength=12;phrase.id="backup-phrase";unlock.id="restore-phrase";
   const password=h("input",{id:"backup-password",type:"password",dir:"ltr",autocomplete:"current-password",required:true});
   const output=netOutput();
   const download=h("button",{type:"submit",class:"pill dark"},i18n("دانلود فایل پشتیبان","Download backup"));
-  const form=h("form",{class:"form"},netField(i18n("رمز فعلی پنل","Current panel password"),password),netRow(download),output);
+  const form=h("form",{class:"form"},netField(i18n("رمز فعلی پنل","Current panel password"),password),
+    netField(i18n("رمز فایل (اختیاری، حداقل ۱۲ نویسه)","File passphrase (optional, 12+ characters)"),phrase),netRow(download),output);
   form.onsubmit=async ev=>{
     ev.preventDefault();
     if(download.disabled)return;
@@ -1343,7 +1670,7 @@ function backupPanel(){
     output.textContent=i18n("در حال آماده‌سازی فایل…","Preparing file\u2026");
     try{
       const response=await fetch("api/backup",{method:"POST",credentials:"same-origin",cache:"no-store",
-        headers:{"Content-Type":"application/json","X-DARVAZEH":"1"},body:JSON.stringify({pass:password.value})});
+        headers:{"Content-Type":"application/json","X-DARVAZEH":"1"},body:JSON.stringify({pass:password.value,phrase:phrase.value})});
       if(response.status===401)showLogin();
       if(!response.ok)throw Error(serverText((await response.json().catch(()=>({}))).error)||i18n("دریافت فایل ناموفق بود.","Download failed."));
       const name=response.headers.get("content-disposition")?.match(/filename=(darvazeh-config-\d{8}-\d{6}\.json)$/)?.[1];
@@ -1356,14 +1683,14 @@ function backupPanel(){
       setTimeout(()=>URL.revokeObjectURL(url),60000);
       output.textContent=i18n("دانلود شروع شد: ","Download started: ")+name;
     }catch(err){output.textContent=err.message;}
-    finally{password.value="";download.disabled=false;}
+    finally{password.value=phrase.value="";download.disabled=false;}
   };
   const file=h("input",{type:"file",id:"restore-file",accept:".json,application/json",required:true});
   const current=h("input",{type:"password",id:"restore-password",dir:"ltr",autocomplete:"current-password",required:true});
   const apply=h("button",{id:"restore-submit",type:"submit",class:"pill dark"},i18n("بازیابی تنظیمات","Restore settings"));
   const result=netOutput();
   const restore=h("form",{class:"form"},filePicker(file,i18n("فایل پشتیبان JSON","JSON backup"),".json"),
-    netField(i18n("رمز فعلی پنل","Current panel password"),current),netRow(apply),result);
+    netField(i18n("رمز فعلی پنل","Current panel password"),current),netField(i18n("رمز فایل رمزگذاری‌شده","Encrypted file passphrase"),unlock),netRow(apply),result);
   file.onchange=()=>{result.textContent="";};
   restore.onsubmit=async ev=>{
     ev.preventDefault();
@@ -1375,21 +1702,22 @@ function backupPanel(){
       if(!source||source.size>2*1024*1024)throw Error(i18n("فایل JSON تا ۲ مگابایت انتخاب کنید.","Select a JSON file up to 2 MB."));
       let config;
       try{config=JSON.parse(await source.text());}catch{throw Error(i18n("فایل JSON خوانده نشد.","Cannot read JSON."));}
-      if(!Array.isArray(config?.exits)||!Array.isArray(config.services)||!config.network?.Main||!config.proxy)
+      const encrypted=config?.format==="DARVAZEH-1";
+      if(!encrypted&&(!Array.isArray(config?.exits)||!Array.isArray(config.services)||!config.network?.Main||!config.proxy))
         throw Error(i18n("فایل پشتیبان دروازه معتبر نیست.","Invalid DARVAZEH backup."));
-      const summary=i18n(`${fa(config.exits.length)} گذرگاه، ${fa(config.services.length)} سرویس و پورت پروکسی ${fa(config.proxy.port)}`,`${fa(config.exits.length)} exits, ${fa(config.services.length)} services, proxy port ${fa(config.proxy.port)}`);
+      const summary=encrypted?i18n("پشتیبان رمزگذاری‌شده","Encrypted backup"):i18n(`${fa(config.exits.length)} گذرگاه، ${fa(config.services.length)} سرویس و پورت پروکسی ${fa(config.proxy.port)}`,`${fa(config.exits.length)} exits, ${fa(config.services.length)} services, proxy port ${fa(config.proxy.port)}`);
       if(!confirm(i18n(`${summary}\nتنظیمات فعلی پروکسی و مسیرها جایگزین می‌شوند. بازیابی انجام شود؟`,`${summary}\nReplace current proxy and routing settings with this backup?`)))return;
       result.textContent=i18n("در حال بازیابی…","Restoring\u2026");
-      await api("POST","restore",{pass:current.value,config});
+      await api("POST","restore",{pass:current.value,phrase:unlock.value,config});
       restore.reset();
       result.textContent=i18n("تنظیمات بازیابی شد.","Settings restored.");
       try{await refresh(false);}catch{result.textContent+=i18n(" برای دیدن تغییرات صفحه را تازه کنید."," Refresh to see changes.");}
     }catch(err){result.textContent=err.message;}
-    finally{current.value="";apply.disabled=file.disabled=current.disabled=false;}
+    finally{current.value=unlock.value="";apply.disabled=file.disabled=current.disabled=false;}
   };
   return h("div",{class:"stack"},netCard(i18n("پشتیبان‌گیری از تنظیمات","Back up settings"),
     netNote(i18n("فایل JSON شامل تنظیمات فعلی پنل، پروکسی، گذرگاه‌ها، سرویس‌ها و قوانین مسیر است. گواهی TLS، برنامه و تاریخچهٔ مصرف داخل فایل نیستند.","The JSON includes panel, proxy, exit, service and routing settings. It excludes TLS certificates, the binary and traffic history.")),
-    netNote(i18n("این فایل رمزگذاری نشده و شامل اطلاعات محرمانهٔ اتصال است. آن را در جای امن نگه دارید.","This unencrypted file contains sensitive connection details. Store it securely.")),form),
+    netNote(i18n("بدون رمز فایل، اطلاعات محرمانه به‌صورت خوانا ذخیره می‌شود. رمز فایل قابل بازیابی نیست.","Leaving the file passphrase blank saves secrets in plain text. Lost passphrases cannot be recovered.")),form),
     netCard(i18n("بازیابی از فایل","Restore from file"),netNote(i18n("فقط فایل مورد اعتماد را انتخاب کنید. تنظیمات پروکسی، گذرگاه‌ها، سرویس‌ها، پایش و مسیرها جایگزین می‌شوند. آدرس پنل و اطلاعات ورود فعلی حفظ می‌شوند.","Choose a trusted file only. It replaces proxy, exit, service, monitoring and routing settings. Your current panel URL and login are preserved.")),restore));
 }
 
@@ -1535,15 +1863,19 @@ function viewSettings() {
   f.onreset=()=>queueMicrotask(f.oninput);
   f.oninput();
   f.append(saved);
-  return controlPage(i18n("تنظیمات دروازه","Settings"),netRow(ltr(`HTTPS ${S.certificate?.https?"✓":"—"}`),ltr(`:${S.panel_address.port}`),i18n("مسیر عمومی: ","Default route: ")+routeName(st.other||"direct")),[
+  const controls=routeControls();
+  return controlPage(i18n("دیوان‌خانه","Settings"),netRow(ltr(`HTTPS ${S.certificate?.https?"✓":"—"}`),ltr(`:${S.panel_address.port}`),i18n("مسیر عمومی: ","Default route: ")+routeName(st.other||"direct")),[
     [i18n("پایش و جابه‌جایی","Monitoring and failover"),"test",netCard(i18n("پایش سلامت مسیرها","Route health checks"),f)],
-    [i18n("امنیت پنل","Panel security"),"rules",h("div",{class:"stack security-desk"},panelAddress(),
+    [i18n("امنیت پنل","Panel security"),"lock",h("div",{class:"stack security-desk"},panelAddress(),
       netCard(i18n("نام کاربری","Username"),netNote(i18n("بعد از تغییر نام کاربری، با همان رمز دوباره وارد شوید.","After changing your username, sign in again with the same password.")),account),netCard(i18n("رمز عبور","Password"),
       netNote(i18n("رمز تازه باید حداقل ۸ نویسه داشته باشد. با ذخیره، نشست‌های قبلی پایان می‌یابند و باید دوباره وارد شوید. رمز پروکسی تغییر نمی‌کند.","Use at least 8 characters. Saving signs out all sessions. The proxy password stays unchanged.")),pf))],
     [i18n("حفاظت شبکه و DNS","Network protection and DNS"),"dns",networkPanel("settings")],
-    [i18n("گواهی SSL","SSL certificate"),"rules",certificatePanel()],
-    [i18n("پشتیبان‌گیری","Backup"),"layers",backupPanel()],
-    [i18n("به‌روزرسانی","Updates"),"layers",updatePanel()]
+    [i18n("پایداری و سقف مصرف","Stability and limits"),"layers",controls.section("health")],
+    [i18n("تلگرام","Telegram"),"paths",controls.section("telegram")],
+    [i18n("بانک ایران و GeoIP","Iran lists and GeoIP"),"dns",controls.section("geo")],
+    [i18n("گواهی SSL","SSL certificate"),"cert",certificatePanel()],
+    [i18n("پشتیبان‌گیری","Backup"),"backup",backupPanel()],
+    [i18n("به‌روزرسانی","Updates"),"update",updatePanel()]
   ]);
 }
 

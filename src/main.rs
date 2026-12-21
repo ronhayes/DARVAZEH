@@ -2,9 +2,11 @@ mod addons;
 mod check;
 mod certificates;
 mod config;
+mod controls;
 mod engine;
 mod exit;
 mod httpc;
+mod iran;
 mod observe;
 mod opera;
 mod policy;
@@ -12,10 +14,12 @@ mod proxy;
 mod psiphon;
 mod shell;
 mod stream;
+mod telegram;
+mod scheduled_backup;
 mod warp;
 
 mod web;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::{path::Path, sync::Arc, time::Duration};
 const VERSION: &str = match option_env!("DARVAZEH_VERSION") {
     Some(v) => v,
@@ -132,6 +136,7 @@ async fn main() -> Result<()> {
     };
     let store = Arc::new(store);
     let eng = engine::Engine::new(store.clone(), dir);
+    iran::load(eng.data_dir());
     let mut group = proxy::Group::default();
     group.restart(&c, eng.clone()).await?;
     let (ports, mut changes) = tokio::sync::mpsc::channel(1);
@@ -142,6 +147,9 @@ async fn main() -> Result<()> {
     #[cfg(not(unix))]
     let _ = socket;
     let worker = tokio::spawn(eng.clone().run());
+    tokio::spawn(telegram::alerts(store.clone(),eng.clone(),certificates.clone()));
+    tokio::spawn(scheduled_backup::run(store.clone(),eng.clone()));
+    tokio::spawn(iran::run(store.clone(),eng.clone()));
     let monitor = tokio::spawn(eng.monitor.clone().run());
     println!("DARVAZEH {VERSION} · {}", listener.local_addr()?);
     let shutdown = async {
@@ -155,6 +163,7 @@ async fn main() -> Result<()> {
         let _ = tokio::signal::ctrl_c().await;
     };
     tokio::pin!(shutdown);
+    let panel_slots=std::sync::Arc::new(tokio::sync::Semaphore::new(96));
     loop {
         let (s, peer) = tokio::select! {
             _ = &mut shutdown => break,
@@ -186,12 +195,14 @@ async fn main() -> Result<()> {
             }
             r = listener.accept() => r?,
         };
+        let Ok(slot)=panel_slots.clone().try_acquire_owned() else{continue};
         let _ = s.set_nodelay(true);
         let tls = certificates.current();
         let app = router
             .clone()
             .layer(axum::Extension(web::Peer(peer.ip(), tls.is_some(), false)));
         tokio::spawn(async move {
+            let _slot=slot;
             if let Some(t) = tls {
                 if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(10), t.accept(s)).await
                 {
@@ -206,6 +217,7 @@ async fn main() -> Result<()> {
     monitor.abort();
     eng.close();
     eng.monitor.flush();
+    eng.ledger.flush();
     Ok(())
 }
 async fn serve(
@@ -242,11 +254,11 @@ fn certificate(dir: &Path) -> Result<tokio_rustls::TlsAcceptor> {
     load_pair(&cp,&kp)
 }
 fn load_pair(cp:&Path,kp:&Path) -> Result<tokio_rustls::TlsAcceptor> {
-    let certs = rustls_pemfile::certs(&mut std::fs::read(cp)?.as_slice())
-        .collect::<std::io::Result<_>>()?;
-    let key = rustls_pemfile::private_key(&mut std::fs::read(kp)?.as_slice())?
-        .ok_or(anyhow!("invalid panel.key"))?;
-    let mut config = rustls::ServerConfig::builder()
+    use rustls::pki_types::{pem::PemObject,CertificateDer,PrivateKeyDer};
+    let certs=CertificateDer::pem_file_iter(cp)?.collect::<std::result::Result<Vec<_>,_>>()?;
+    let key=PrivateKeyDer::from_pem_file(kp)?;
+    let mut config = rustls::ServerConfig::builder_with_provider(stream::provider())
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     config.send_tls13_tickets = 1;

@@ -65,6 +65,14 @@
 .route-body .net-cats select {background:var(--card)}
 .path-record,.batch-rows>div,.route-meters>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.1fr) auto;align-items:center;
   gap:16px;padding:16px 0;border-top:1px solid var(--line);font-size:.91rem;color:var(--ink);overflow-wrap:anywhere}
+.path-record {grid-template-columns:repeat(3,minmax(0,1fr)) 16rem}
+.path-record .svc-avatar {margin-inline-start:0}
+.path-record>.stack {gap:5px;text-align:center}
+.path-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0;text-align:center}
+.path-actions>.pill {width:100%;min-width:0;padding-inline:6px;min-height:40px;white-space:normal;justify-content:center}
+.path-actions>:is(small,.net-output) {grid-column:1/-1}
+.path-actions>small {color:var(--muted);line-height:1.6}
+#view .path-actions>.pill:hover {background:var(--face);color:var(--label)}
 .path-brand {font-weight:700;gap:8px;min-width:0}
 .path-brand>div {min-width:0}
 .path-brand small,.path-link {font-weight:400;display:block;color:var(--muted);font-size:.78rem}
@@ -84,7 +92,9 @@
   .route-body .rule-tools input {grid-column:1/-1}
   .route-body .rule-tools .pill {justify-self:stretch}
   .path-record,.batch-rows>div,.route-meters>div {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  .path-link {grid-row:2;text-align:start}
+  .path-record>.stack,.path-actions {grid-column:1/-1}
+  .path-record>.stack {grid-row:2}
+  .path-link {text-align:center}
   .path-link:before {display:none}
   .path-record .pill {min-height:35px;padding-inline:10px}
 }

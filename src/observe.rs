@@ -94,6 +94,8 @@ struct Samples {
 }
 
 pub struct Monitor {
+    learning:Mutex<Option<(String,Instant,std::collections::BTreeSet<String>)>>,
+    blocked:Mutex<HashMap<String,u64>>,
     path: PathBuf,
     totals: Mutex<HashMap<String, Arc<Bytes>>>,
     flows: Mutex<BTreeMap<String, Arc<Flow>>>,
@@ -106,6 +108,8 @@ impl Monitor {
         let path = PathBuf::from(dir).join("usage.json");
         let history = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Arc::new(Self {
+            learning:Mutex::default(),
+            blocked:Mutex::default(),
             path,
             totals: Mutex::default(),
             flows: Mutex::default(),
@@ -114,6 +118,37 @@ impl Monitor {
         })
     }
 
+    pub fn learn(&self,id:&str,action:&str)->Result<Value,String>{
+        let mut guard=self.learning.lock().unwrap();
+        if action=="start"{
+            *guard=Some((id.to_string(),Instant::now(),Default::default()));
+        }
+        if guard.as_ref().is_some_and(|(_,t,_)|t.elapsed().as_secs()>=300){*guard=None}
+        let Some((_,_,list))=guard.as_ref().filter(|(l,_,_)|l==id) else{return Ok(json!([]))};
+        let result=json!(list);
+        if action=="clear"{*guard=None;return Ok(json!([]))}
+        Ok(result)
+    }
+    pub fn expire_learning(&self){
+        let mut g=self.learning.lock().unwrap();
+        if g.as_ref().is_some_and(|(_,t,_)|t.elapsed().as_secs()>=300){*g=None}
+    }
+    pub fn attempt(&self,q:&Query){
+        let mut guard=self.learning.lock().unwrap();
+        if let Some((id,t,list))=guard.as_mut(){
+            if *id==q.listener && t.elapsed().as_secs()<300 && list.len()<100{
+                list.insert(format!("{} {} {}",q.network,q.port,q.host.chars().take(253).collect::<String>()));
+            }
+        }
+    }
+    pub fn blocked(&self,id:&str){
+        let mut b=self.blocked.lock().unwrap();
+        if b.len()<1024 || b.contains_key(id){*b.entry(id.to_string()).or_default()+=1;}
+    }
+    pub fn lane_stats(&self,id:&str)->Value{
+        let active=self.flows.lock().unwrap().values().filter(|f|f.listener==id).count();
+        json!({"active":active,"blocked":self.blocked.lock().unwrap().get(id).copied().unwrap_or_default()})
+    }
     pub fn open(self: &Arc<Self>, q: &Query, exit: &str) -> Ticket {
         let id = crate::config::random_string(20);
         let flow = Arc::new(Flow {
@@ -137,6 +172,24 @@ impl Monitor {
         flow.closed.store(true, Ordering::Release);
         flow.wake.wake();
         Ok(())
+    }
+
+    pub fn close_listener(&self,id:&str){
+        let flows:Vec<_>=self.flows.lock().unwrap().values().filter(|f|f.listener==id).cloned().collect();
+        for flow in flows{
+            flow.closed.store(true,Ordering::Release);
+            flow.wake.wake();
+        }
+    }
+    pub fn close_failed(&self, exit:&str, affected:impl Fn(&str)->bool) {
+        let flows:Vec<_>=self.flows.lock().unwrap().values()
+            .filter(|f|f.exit==exit).cloned().collect();
+        for flow in flows {
+            if affected(&flow.host) {
+                flow.closed.store(true,Ordering::Release);
+                flow.wake.wake();
+            }
+        }
     }
 
     pub fn record_ip(&self, id: &str, trace: &crate::check::Trace) {
@@ -209,6 +262,7 @@ impl Monitor {
         let mut n = 0;
         loop {
             tick.tick().await;
+            self.expire_learning();
             let mem = memory();
             self.samples.lock().unwrap().memory = mem;
             if let Some((total,idle)) = cpu() {
@@ -231,8 +285,13 @@ impl Monitor {
     }
 
     pub fn resources(&self) -> Value {
+        let count=self.flows.lock().unwrap().len();
         let s = self.samples.lock().unwrap();
-        json!({"cpu":s.cpu,"disk":s.disk,"memory":s.memory.or_else(memory),"now":Utc::now().timestamp()})
+        let now=Utc::now().timestamp();
+        let today:u64=s.history.hours.range(now/86400*24..=now/3600)
+            .flat_map(|(_,bucket)|bucket.values()).map(|v|v[0]+v[1]).sum();
+        json!({"cpu":s.cpu,"disk":s.disk,"memory":s.memory.or_else(memory),"now":now,
+            "count":count,"today":today,"transferred":s.transferred,"save_error":s.failed})
     }
 
     pub fn snapshot(&self) -> Value {

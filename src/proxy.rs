@@ -18,6 +18,7 @@ use tokio::{
 #[derive(Clone)]
 struct Port {
     id: String,
+    limit:Option<Arc<tokio::sync::Semaphore>>,
     user: String,
     pass: String,
 }
@@ -34,8 +35,16 @@ impl Drop for Session {
     }
 }
 impl Group {
+    pub(crate) async fn bind_local(l:&crate::policy::Listener)->io::Result<BoundPorts>{
+        if l.listen!="127.0.0.1" || !l.user.is_empty() || !l.pass.is_empty() || l.profile.lane.is_empty(){
+            return Err(bad());
+        }
+        let socket=TcpListener::bind(("127.0.0.1",l.port as u16)).await?;
+        Ok(BoundPorts(vec![(socket,Port{id:l.id.clone(),user:String::new(),pass:String::new(),limit:None})]))
+    }
     pub async fn restart(&mut self, c: &Config, e: Arc<Engine>) -> io::Result<()> {
         let ports = self.bind(c).await?;
+        e.ledger.lanes(&c.network);
         self.serve(ports, e);
         Ok(())
     }
@@ -60,6 +69,8 @@ impl Group {
                 l,
                 Port {
                     id: id.into(),
+                    limit:c.network.extra.iter().find(|l|l.id==id && !l.profile.lane.is_empty() && l.profile.max_connections>0)
+                        .map(|l|Arc::new(tokio::sync::Semaphore::new(l.profile.max_connections as usize))),
                     user: user.clone(),
                     pass: pass.clone(),
                 },
@@ -77,10 +88,15 @@ impl Group {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     };
+                    let permit=if let Some(limit)=&p.limit{
+                        let Ok(permit)=limit.clone().try_acquire_owned() else{e.monitor.blocked(&p.id);continue};
+                        Some(permit)
+                    }else{None};
                     let (e, p, g) = (e.clone(), p.clone(), Session(n.clone()));
                     n.fetch_add(1, Ordering::Relaxed);
                     tokio::spawn(async move {
                         let _guard = g;
+                        let _permit=permit;
                         let _ = handle(s, p, e).await;
                     });
                 }
@@ -321,6 +337,14 @@ async fn relay(s: &mut TcpStream, out: &mut crate::stream::BoxStream) -> io::Res
     // Bound per-connection memory under load while amortizing large reads.
     tokio::io::copy_bidirectional_with_sizes(s, out, 16 * 1024, 64 * 1024).await
 }
+fn quic_initial(data:&[u8])->bool{
+    if data.len()<1200 || data[0]&0xc0!=0xc0 {return false}
+    let version=u32::from_be_bytes(data[1..5].try_into().unwrap());
+    let cid=data[5] as usize;
+    matches!((version,data[0]&0x30),(1,0)|(0x6b3343cf,0x10))
+        && (8..=20).contains(&cid) && data[6+cid]<=20
+}
+
 async fn associate(mut s: TcpStream, id: String, e: Arc<Engine>) -> io::Result<()> {
     let peer = s.peer_addr()?.ip();
     let sock = Arc::new(UdpSocket::bind(SocketAddr::new(s.local_addr()?.ip(), 0)).await?);
@@ -360,12 +384,15 @@ async fn associate(mut s: TcpStream, id: String, e: Arc<Engine>) -> io::Result<(
             network: "udp".into(),
             ..Default::default()
         };
+        let initial=quic_initial(data);
+        if initial && !e.udp_allowed(&q,true){continue}
         if let Some(tx) = flows.get(&q) {
             if !tx.is_closed() {
                 let _ = tx.try_send(data.to_vec());
                 continue;
             }
         }
+        if !initial && !e.udp_allowed(&q,false){continue}
         flows.retain(|_, tx| !tx.is_closed());
         if flows.len() >= 64 {
             continue;

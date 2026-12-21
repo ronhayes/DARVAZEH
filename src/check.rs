@@ -16,6 +16,7 @@ pub const ERROR: &str = "error";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Probe {
+    pub expected: Vec<u16>,
     pub url: String,
     pub follow: bool,
     pub geo: Vec<Rule>,
@@ -62,12 +63,14 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
         "chatgpt".to_string(),
         vec![
             Probe {
+                expected:vec![],
                 url: "https://api.openai.com/v1/models".into(),
                 follow: false,
                 geo: vec![rule(0, "unsupported_country", "", "")],
                 challenge: cf_challenge(),
             },
             Probe {
+                expected:vec![],
                 url: "https://chatgpt.com/cdn-cgi/trace".into(),
                 follow: false,
                 geo: vec![],
@@ -79,12 +82,14 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
         "claude".to_string(),
         vec![
             Probe {
+                expected:vec![],
                 url: "https://claude.ai/login".into(),
                 follow: false,
                 geo: vec![rule(0, "", "app-unavailable-in-region", "")],
                 challenge: cf_challenge(),
             },
             Probe {
+                expected:vec![],
                 url: "https://api.anthropic.com/v1/models".into(),
                 follow: false,
                 geo: vec![
@@ -99,6 +104,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
         "gemini".to_string(),
         vec![
             Probe {
+                expected:vec![],
                 url: "https://aistudio.google.com/".into(),
                 follow: true,
                 geo: vec![
@@ -109,6 +115,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
                 challenge: vec![rule(0, "", "google.com/sorry", ""), rule(429, "", "", "")],
             },
             Probe {
+                expected:vec![],
                 url: "https://gemini.google.com/app".into(),
                 follow: true,
                 geo: vec![
@@ -123,6 +130,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
     m.insert(
         "copilot".to_string(),
         vec![Probe {
+            expected:vec![],
             url: "https://copilot.microsoft.com/".into(),
             follow: true,
             geo: vec![
@@ -135,6 +143,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
     m.insert(
         "perplexity".to_string(),
         vec![Probe {
+            expected:vec![],
             url: "https://www.perplexity.ai/".into(),
             follow: true,
             geo: vec![rule(0, "not available in your region", "", "")],
@@ -144,6 +153,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
     m.insert(
         "grok".to_string(),
         vec![Probe {
+            expected:vec![],
             url: "https://grok.com/".into(),
             follow: true,
             geo: vec![
@@ -156,6 +166,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
     m.insert(
         "youtube".to_string(),
         vec![Probe {
+            expected:vec![],
             url: "https://www.youtube.com/premium".into(),
             follow: true,
             geo: vec![
@@ -169,6 +180,7 @@ fn builtin() -> HashMap<String, Vec<Probe>> {
     m.insert(
         "instagram".to_string(),
         vec![Probe {
+            expected:vec![],
             url: "https://www.instagram.com/".into(),
             follow: true,
             geo: vec![rule(0, "not available in your country", "", "")],
@@ -187,6 +199,7 @@ pub fn generic(domains: &[String]) -> Vec<Probe> {
     let mut challenge = vec![rule(0, "", "google.com/sorry", ""), rule(429, "", "", "")];
     challenge.extend(cf_challenge());
     vec![Probe {
+        expected:vec![],
         url: format!("https://{}/", first),
         follow: true,
         geo: vec![
@@ -225,6 +238,7 @@ async fn get(
     url: &str,
     follow: bool,
     timeout: Duration,
+    max_body:usize,
 ) -> std::io::Result<HttpResponse> {
     let headers = vec![
         ("User-Agent".to_string(), BROWSER_UA.to_string()),
@@ -242,7 +256,7 @@ async fn get(
         None,
         follow,
         timeout,
-        4 << 20,
+        max_body,
         tls(),
     )
     .await
@@ -266,6 +280,7 @@ pub async fn trace_exit(dial: &dyn Dialer, timeout: Duration) -> Result<Trace, S
         "https://www.cloudflare.com/cdn-cgi/trace",
         false,
         timeout,
+        4 << 20,
     )
     .await
     {
@@ -310,6 +325,10 @@ pub type CheckResult = Result_;
 /// Runs a service's probes through dial. The worst answer wins: a geo
 /// block on any probe means the service won't work from here.
 pub async fn service(dial: &dyn Dialer, probes: &[Probe]) -> CheckResult {
+    service_with_limit(dial,probes,4<<20).await
+}
+
+pub async fn service_with_limit(dial:&dyn Dialer,probes:&[Probe],max_body:usize)->CheckResult {
     let start = Instant::now();
     let mut r = CheckResult {
         state: OK.into(),
@@ -323,7 +342,7 @@ pub async fn service(dial: &dyn Dialer, probes: &[Probe]) -> CheckResult {
         return r;
     }
     for p in probes {
-        let a = inspect(dial, p).await;
+        let a = inspect_with_limit(dial, p,max_body).await;
         match a.state.as_str() {
             GEO => {
                 r.state = GEO.into();
@@ -389,6 +408,10 @@ fn classify(resp: &HttpResponse, body: &str, p: &Probe) -> (String, String) {
     }
     if matches!(resp.status, 403 | 429) {
         return (CHALLENGE.into(), describe(&p.url, resp));
+    }
+    if !p.expected.is_empty(){
+        let verdict=if p.expected.contains(&(resp.status as u16)){OK}else{ERROR};
+        return (verdict.into(),describe(&p.url,resp));
     }
     // Unauthenticated model-list requests normally require an API key.
     let expected_auth = resp.status == 401 && matches!(p.url.as_str(),
@@ -476,11 +499,14 @@ impl Default for Result_ {
 }
 
 pub async fn inspect(dial: &dyn Dialer, p: &Probe) -> Answer {
+    inspect_with_limit(dial,p,4<<20).await
+}
+async fn inspect_with_limit(dial:&dyn Dialer,p:&Probe,max_body:usize)->Answer {
     let mut a = Answer {
         url: p.url.clone(),
         ..Default::default()
     };
-    let resp = match get(dial, &p.url, p.follow, Duration::from_secs(25)).await {
+    let resp = match get(dial, &p.url, p.follow, Duration::from_secs(25),max_body).await {
         Ok(r) => r,
         Err(e) => {
             a.state = ERROR.into();

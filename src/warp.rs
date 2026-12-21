@@ -13,7 +13,7 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address,
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -513,16 +513,29 @@ pub fn merge_conf(raw: &str, saved: &str) -> Result<String, String> {
 }
 
 pub async fn start_conf(raw:&str) -> Result<Arc<dyn Dialer>,String> {
+    start_conf_attempt(raw,0,None).await
+}
+pub async fn start_conf_attempt(raw:&str,attempt:u32,failed:Option<SocketAddr>) -> Result<Arc<dyn Dialer>,String> {
     let peer = parse_conf(raw)?;
-    let endpoint = tokio::time::timeout(Duration::from_secs(4),tokio::net::lookup_host(peer.endpoint.as_str()))
-        .await.ok().and_then(Result::ok).and_then(|mut ips|ips.next()).ok_or("WireGuard endpoint unavailable")?;
+    let mut endpoints = tokio::time::timeout(Duration::from_secs(4),tokio::net::lookup_host(peer.endpoint.as_str()))
+        .await.ok().and_then(Result::ok).ok_or("WireGuard endpoint unavailable")?.collect::<Vec<_>>();
+    endpoints.dedup();
+    if endpoints.is_empty(){return Err("WireGuard endpoint unavailable".into())}
+    // DNS answer order can change on every lookup. Prefer a different
+    // address, but still allow a fresh local port for a single-address peer.
+    if endpoints.iter().any(|a|Some(*a)!=failed) {
+        endpoints.retain(|a|Some(*a)!=failed);
+    }
+    let endpoint=endpoints[attempt as usize%endpoints.len()];
     let tunnel = Tunn::new(peer.secret.into(),peer.public.into(),peer.psk,peer.keepalive,rand::rngs::OsRng.next_u32(),None);
     launch(tunnel,endpoint,peer.v4.or(peer.v6).unwrap(),peer.v6,Some(peer))
 }
 
 pub struct WarpDialer {
+    endpoint: SocketAddr,
     peer: Option<PeerConfig>,
-    established: Arc<AtomicBool>,
+    established: Arc<AtomicI64>,
+    last_payload: Arc<AtomicI64>,
     tx: mpsc::Sender<Cmd>,
     notify: Arc<Notify>,
     dead: Arc<AtomicBool>,
@@ -561,6 +574,15 @@ impl WarpDialer {
 }
 #[async_trait]
 impl Dialer for WarpDialer {
+    fn peer_endpoint(&self)->Option<SocketAddr>{Some(self.endpoint)}
+    fn tunnel_responded_since(&self,since:i64)->bool{
+        self.last_payload.load(Ordering::Relaxed)>=since
+    }
+    fn last_handshake(&self)->Option<i64>{
+        let t=self.established.load(Ordering::Relaxed);
+        (t>0).then_some(t)
+    }
+    fn stopped(&self)->bool {self.dead.load(Ordering::SeqCst)}
     fn uses_tunnel_dns(&self)->bool { self.peer.is_some() }
     async fn tunnel_dns(&self, host:&str) -> io::Result<IpAddr> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -594,7 +616,7 @@ impl Dialer for WarpDialer {
             }
             dns.read(&mut buf).await
         }).await.map_err(|_| {
-            if self.peer.is_some() && !self.established.load(Ordering::Relaxed) {
+            if self.last_handshake().is_none() {
                 other("پاسخی به برقراری تونل WireGuard نرسید")
             } else {
                 other("DNS داخل تونل پاسخ نداد")
@@ -658,8 +680,10 @@ fn launch(tunn:Tunn, endpoint_addr:SocketAddr, v4:IpAddr, v6:Option<IpAddr>, pee
     let dead = Arc::new(AtomicBool::new(false));
     let notify2 = notify.clone();
     let dead2 = dead.clone();
-    let established = Arc::new(AtomicBool::new(false));
+    let established = Arc::new(AtomicI64::new(0));
     let handshake = established.clone();
+    let last_payload=Arc::new(AtomicI64::new(0));
+    let received=last_payload.clone();
 
     std::thread::Builder::new()
         .name("warp-stack".into())
@@ -678,6 +702,7 @@ fn launch(tunn:Tunn, endpoint_addr:SocketAddr, v4:IpAddr, v6:Option<IpAddr>, pee
                     notify2.clone(),
                     dead2.clone(),
                     handshake,
+                    received,
                 )
                 .await
                 {
@@ -690,8 +715,10 @@ fn launch(tunn:Tunn, endpoint_addr:SocketAddr, v4:IpAddr, v6:Option<IpAddr>, pee
         .map_err(|e| e.to_string())?;
 
     Ok(Arc::new(WarpDialer {
+        endpoint: endpoint_addr,
         peer,
         established,
+        last_payload,
         tx: cmd_tx,
         notify,
         dead,
@@ -706,7 +733,8 @@ async fn run_stack(
     mut cmd_rx: mpsc::Receiver<Cmd>,
     notify: Arc<Notify>,
     dead: Arc<AtomicBool>,
-    established: Arc<AtomicBool>,
+    established: Arc<AtomicI64>,
+    last_payload:Arc<AtomicI64>,
 ) -> Result<(), String> {
     let udp = UdpSocket::bind(if endpoint.is_ipv4() {
         "0.0.0.0:0"
@@ -753,8 +781,10 @@ async fn run_stack(
     let mut out_buf = [0u8; 65535];
     let mut scratch = [0u8; 65535];
 
-    handshake_tick(&mut tunn, &udp, &mut out_buf).await;
-    let mut last_refresh = std::time::Instant::now();
+    handshake_tick(&mut tunn, &udp, &mut out_buf, false).await;
+    // Allow the first DNS retry after a lost startup handshake. Subsequent
+    // refreshes share the same five-second budget across all streams.
+    let mut last_refresh = None::<std::time::Instant>;
 
     loop {
         if dead.load(Ordering::SeqCst) {
@@ -763,9 +793,11 @@ async fn run_stack(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 Cmd::RefreshPeer => {
-                    if last_refresh.elapsed() >= Duration::from_secs(5) {
-                        handshake_tick(&mut tunn, &udp, &mut out_buf).await;
-                        last_refresh = std::time::Instant::now();
+                    if last_refresh.is_none_or(|t|t.elapsed() >= Duration::from_secs(5)) {
+                        // A previous initiation may have been lost while the
+                        // peer was down. Keep retries coalesced across flows.
+                        handshake_tick(&mut tunn, &udp, &mut out_buf, true).await;
+                        last_refresh = Some(std::time::Instant::now());
                     }
                 }
                 Cmd::Tcp {
@@ -791,9 +823,14 @@ async fn run_stack(
         loop {
             match udp.try_recv(&mut udp_buf) {
                 Ok(n) => {
+                    let queued=dev.rx.len();
                     handle_wg_in(&mut tunn, &udp, &udp_buf[..n], &mut dev, &mut out_buf).await;
-                    if !established.load(Ordering::Relaxed) && tunn.time_since_last_handshake().is_some() {
-                        established.store(true, Ordering::Relaxed);
+                    if dev.rx.len()>queued {
+                        last_payload.store(chrono::Utc::now().timestamp_millis(),Ordering::Relaxed);
+                    }
+                    if let Some(age)=tunn.time_since_last_handshake() {
+                        let at=chrono::Utc::now().timestamp()-age.as_secs() as i64;
+                        if at>established.load(Ordering::Relaxed)+1 {established.store(at,Ordering::Relaxed);}
                     }
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
@@ -907,8 +944,8 @@ async fn run_stack(
     Ok(())
 }
 
-async fn handshake_tick(tunn: &mut Tunn, udp: &UdpSocket, out: &mut [u8]) {
-    match tunn.format_handshake_initiation(out, false) {
+async fn handshake_tick(tunn: &mut Tunn, udp: &UdpSocket, out: &mut [u8], retry:bool) {
+    match tunn.format_handshake_initiation(out, retry) {
         TunnResult::WriteToNetwork(b) => {
             let _ = udp.send(b).await;
         }

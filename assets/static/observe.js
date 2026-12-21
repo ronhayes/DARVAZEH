@@ -8,23 +8,16 @@ function volume(bytes){
 }
 
 function resourcePanel(data={},dashboard=false){
-  const metric=(title,value,detail)=>{
-    const pct=value==null?null:Math.min(100,Math.max(0,Math.round(value)));
-    return h("div",{class:"resource","data-level":pct>=90?"high":pct>=75?"warm":"normal"},
-      h("div",{class:"resource-dial",style:`--fill:${pct??0}%`},
-        h("strong",{},pct==null?"—":fa(pct)+i18n("٪","%")),
-        h("progress",{value:pct??0,max:100,"aria-label":title})),
-      h("div",{},h("b",{},title),h("small",{},detail)));
-  };
-  const usage=(title,pair)=>metric(title,pair?.[1]?100*pair[0]/pair[1]:null,
+  const usage=(id,title,pair)=>instrument(id,title,pair?.[1]?100*pair[0]/pair[1]:null,
     pair?.[1]?ltr(volume(pair[0])+" / "+volume(pair[1])):i18n("داده‌ای موجود نیست","No data"));
-  return h("section",{class:"resource-panel","aria-label":i18n("منابع سرور","Server resources")},
-    h("div",{class:"resource-strip"},
-      metric(i18n("پردازنده","CPU"),data.cpu,data.cpu==null?i18n("در حال نمونه‌گیری…","Sampling\u2026"):i18n("میانگین ۳ ثانیهٔ اخیر","3-second average")),
-      usage(i18n("حافظه","Memory"),data.memory),usage(i18n("دیسک سیستم","System disk"),data.disk)),
+  return h("section",{class:"resource-panel","aria-label":dashboard?i18n("منابع سرور و دسترسی","Server resources and availability"):i18n("منابع سرور","Server resources")},
+    h("div",{class:dashboard?"instruments dashboard-dials":"instruments"},
+      instrument("cpu",i18n("پردازنده","CPU"),data.cpu,data.cpu==null?i18n("در حال نمونه‌گیری…","Sampling\u2026"):i18n("میانگین ۳ ثانیهٔ اخیر","3-second average")),
+      usage("memory",i18n("حافظه","Memory"),data.memory),usage("disk",i18n("دیسک سیستم","System disk"),data.disk),
+      dashboard&&gaugeCard()),
     h("div",{class:"resource-foot"},h("small",{class:"observe-status"},
       data.save_error?i18n("ذخیرهٔ تاریخچه ناموفق بود؛ فضای دیسک را بررسی کنید.","History could not be saved. Check disk space."):data.now?i18n("آخرین دریافت · ","Last update \u00b7 ")+new Date(data.now*1000).toLocaleTimeString(LOCALE):""),
-      dashboard?h("a",{href:"#observe"},i18n("پایش زنده ←","Live monitor \u2192")):null));
+      dashboard?h("a",{href:"#observe"},i18n("دیده‌بان ←","Live monitor \u2192")):null));
 }
 
 function usageSeries(data,period,exit){
@@ -145,7 +138,17 @@ function viewObserve(){
   const ipExit=netSelect([["",i18n("همهٔ گذرگاه‌ها","All exits")],...exits],"",showIPs);
   const query=netInput("",i18n("جست‌وجوی مقصد","Search destinations"));
   const flowExit=netSelect([["",i18n("همهٔ مسیرها","All routes")],["direct",i18n("مستقیم","Direct")],...exits],"",showFlows);
-  const rates=h("div",{class:"usage-summary"});
+  const rates=h("div",{class:"usage-summary live-rates"});
+  const samples=[];
+  function trend(label,value,index){
+    const values=samples.map(row=>row[index]);
+    const max=Math.max(1,...values);
+    const points=values.map((v,i)=>`${(30-values.length+i)*4},${28-26*v/max}`).join(" ");
+    const metric=routeMetric(label,value);
+    metric.append(s("svg",{viewBox:"0 0 116 32",preserveAspectRatio:"none","aria-hidden":"true"},
+      s("polyline",{points,fill:"none",stroke:"currentColor","stroke-width":2,"vector-effect":"non-scaling-stroke"})));
+    return metric;
+  }
   let previous;
   query.oninput=showFlows;
   const speedExit=netSelect(exits.filter(([id])=>exitOf(id).enabled));
@@ -163,7 +166,7 @@ function viewObserve(){
     await refresh(false);
     return enabled?i18n("انتخاب هوشمند فعال شد.","Smart routing enabled."):i18n("انتخاب هوشمند خاموش شد.","Smart routing disabled.");
   });
-  const page=controlPage(i18n("پایش زنده","Live monitor"),h("div",{class:"stack"},rates,resources),[
+  const page=controlPage(i18n("دیده‌بان","Live monitor"),h("div",{class:"stack"},rates,resources),[
     [i18n("مصرف ترافیک","Traffic"),"stats",netCard(i18n("ترافیک پروکسی‌ها","Proxy traffic"),
       h("div",{class:"usage-filters"},netField(i18n("بازه","Period"),period),netField(i18n("مسیر خروجی","Exit route"),source)),chart,
       netNote(i18n("برای دیدن جزئیات، ستون را انتخاب کنید. زمان‌ها بر پایهٔ UTC هستند. فقط دادهٔ عبوری از پروکسی‌ها از زمان فعال شدن پایش شمرده می‌شود.","Select a bar for details. Times are UTC. Only proxy traffic since monitoring started is counted.")))],
@@ -217,8 +220,13 @@ function viewObserve(){
       data=await api("GET","observe");
       if(!page.isConnected)return;
       const now=performance.now(),totals=data.transferred||[0,0];
-      const speed=i=>previous?volume(Math.max(0,totals[i]-previous.totals[i])*1000/Math.max(1,now-previous.now))+"/s":"—";
-      fill(rates,routeMetric(i18n("دریافت ↓","Download ↓"),ltr(speed(1))),routeMetric(i18n("ارسال ↑","Upload ↑"),ltr(speed(0))),routeMetric(i18n("اتصال فعال","Active connections"),fa(data.count)));
+      const rate=i=>previous?Math.max(0,totals[i]-previous.totals[i])*1000/Math.max(1,now-previous.now):0;
+      const row=[rate(1),rate(0),data.count];
+      if(previous)samples.push(row);
+      if(samples.length>30)samples.shift();
+      const speed=i=>ltr(previous?volume(row[i])+"/s":"—");
+      fill(rates,trend(i18n("دریافت ↓","Download ↓"),speed(0),0),trend(i18n("ارسال ↑","Upload ↑"),speed(1),1),
+        trend(i18n("اتصال فعال","Active connections"),fa(data.count),2));
       previous={now,totals};
       fill(resources,resourcePanel(data));
       smart.textContent=S.settings.smart?i18n("غیرفعال کردن انتخاب هوشمند","Disable smart routing"):i18n("فعال کردن انتخاب هوشمند","Enable smart routing");

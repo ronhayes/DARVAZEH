@@ -24,10 +24,11 @@ function netAction(label,output,task,primary=false) {
   },primary);
 }
 
-function inspectBox(sv){
-  const pick=netSelect(S.exits.filter(x=>x.enabled).map(x=>[x.id,x.name]),liveSvc(sv.id).exit);
+function inspectBox(sv,exit=liveSvc(sv.id).exit){
+  const pick=netSelect(S.exits.filter(x=>x.enabled).map(x=>[x.id,x.name]),exit);
   const out=netOutput();
-  return h("details",{class:"net-detail"},h("summary",{},i18n("بررسی پاسخ سایت","Inspect site response")),
+  return h("details",{class:"net-detail"},h("summary",{},i18n("آزمایش واقعی سرویس","Live service test")),
+    netNote(i18n("این آزمون مستقیماً سرویس را از گذرگاه انتخابی بررسی می‌کند.","This probes the service directly through the chosen exit.")),
     netField(i18n("گذرگاه آزمایش","Test exit"),pick),
     netAction(i18n("باز کن و ببین","Inspect"),out,async()=>{
       const answers=await api("POST","inspect",{Service:sv.id,Exit:pick.value});
@@ -39,29 +40,32 @@ function inspectBox(sv){
     }),out);
 }
 
-let selectedListener="";
+let selectedListener=history.state?.listener||"";
+function laneKinds(){
+  return [["",i18n("عمومی","Standard")],["gaming",i18n("فقط بازی","Gaming only")],["iran-only",i18n("فقط ایران","Iran only")],["iran-split",i18n("ایران و جهان","Iran split")],["fixed",i18n("خروجی ثابت","Fixed exit")],["custom",i18n("سفارشی","Custom")]];
+}
 function viewRouting(){
-  return h("div",{class:"routing-desk"},
-    h("div",{class:"routing-heading"},routeIcon("paths"),h("h1",{},i18n("مرکز مسیریابی","Routing")),
-      netButton(i18n("مدیریت پروکسی‌ها","Manage proxies"),()=>location.hash="#connect")),networkPanel("routing"));
+  return h("div",{class:"routing-desk desk desk-routing"},
+    deskTitle("paths",i18n("راه‌نامه","Routing")),networkPanel("routing"));
 }
 
 function networkPanel(section){
   const root=h("div",{class:"net-panel"},netNote(i18n("در حال دریافت تنظیمات شبکه…","Loading network settings\u2026")));
-  let activePane="rules";
+  let activePane=history.state?.pane||"paths";
+  let comparing=history.state?.compare??(location.hash==="#tests");
   function draw(data){
     if (!root.isConnected) return;
     const draft=structuredClone(data.config);
     draft.Extra ||= [];
-    if(!draft.Extra.some(l=>l.ID===selectedListener)) selectedListener="";
+    if(section==="routing"&&!draft.Extra.some(l=>l.ID===selectedListener)) selectedListener="";
     const out=netOutput();
     async function save(){
       const updated=await api("PUT","routing",{Previous:data.config,Config:draft});
       draw(updated);
       toast(i18n("تنظیمات شبکه ذخیره شد","Network settings saved"));
     }
-    if(section==="connect"){
-      root.replaceChildren(proxyPanel(draft,save,out));
+    if(section==="lanes"){
+      root.replaceChildren(proxyPanel(draft,save,out,data.usage||{},data.lanes||{}));
     } else if(section==="merge"){
       root.replaceChildren(mergePanel(data.categories));
     } else if(section==="settings"){
@@ -70,7 +74,11 @@ function networkPanel(section){
       state.textContent=i18n("تنظیمات ذخیره شده","Settings saved");
       const values=()=>[allow.value,draft.DNS||"",draft.IranDNS||""].join("\0");
       const baseline=values();
-      root.oninput=()=>state.textContent=values()===baseline?i18n("تنظیمات ذخیره شده","Settings saved"):i18n("تغییرات ذخیره نشده","Unsaved changes");
+      root.dataset.dirty="false";
+      root.oninput=()=>{
+        root.dataset.dirty=String(values()!==baseline);
+        state.textContent=values()===baseline?i18n("تنظیمات ذخیره شده","Settings saved"):i18n("تغییرات ذخیره نشده","Unsaved changes");
+      };
       root.replaceChildren(netCard(i18n("حفاظت شبکه داخلی","Private network protection"),
         netNote(i18n("اتصال پروکسی به آدرس‌های خصوصی، محلی و لینک‌محلی به‌صورت پیش‌فرض بسته است. فقط مقصدهای مورد اعتماد را مستثنا کنید.","Private, local and link-local destinations are blocked by default. Only allow trusted destinations.")),
         netField(i18n("استثناهای IP یا CIDR، هر خط یک مورد","IP or CIDR exceptions, one per line"),allow),
@@ -80,13 +88,19 @@ function networkPanel(section){
     } else {
       const listener=draft.Extra.find(l=>l.ID===selectedListener);
       const profile=listener?.Profile||draft.Main;
-      const pick=netSelect([["",i18n("پروکسی اصلی · ","Main proxy \u00b7 ")+S.proxy.port],...draft.Extra.map(x=>[x.ID,x.Name+" · "+x.Port])],
-        selectedListener,ev=>{
-          if(JSON.stringify(draft)!==baseline && !confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?"))){ev.target.value=selectedListener;return;}
-          selectedListener=ev.target.value;draw(data);
-        });
+      const inputs=[{ID:"",Name:i18n("پروکسی اصلی","Main proxy"),Port:S.proxy.port,Profile:draft.Main},...draft.Extra];
+      const pick=h("div",{class:"inbound-list",role:"group","aria-label":i18n("پورت ورودی","Inbound port")},inputs.map(x=>{
+        const p=x.Profile,kind=p.Fixed?"fixed":p.Lane||"";
+        return h("button",{type:"button","aria-pressed":String(x.ID===selectedListener),onclick:()=>{
+          if(x.ID===selectedListener)return;
+          if(JSON.stringify(draft)!==baseline&&!confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?")))return;
+          selectedListener=x.ID;comparing=false;draw(data);
+          root.querySelector('.inbound-list [aria-pressed=true]')?.focus({preventScroll:true});
+        }},h("bdi",{class:"port-number",dir:"ltr"},x.Port),h("strong",{dir:"auto"},x.Name),
+          h("small",{},laneKinds().find(([k])=>k===kind)?.[1],p.Paused?i18n(" · متوقف"," · Paused"):""));
+      }));
       const editor=profileEditor(profile,data.categories,data.traffic[selectedListener]||[],!!listener);
-      const dns=dnsEditor(draft);
+      const shared=!profile.Lane&&!profile.Fixed;
       const baseline=JSON.stringify(draft);
       const state=h("span",{class:"route-state",role:"status"});
       const reset=netButton(i18n("بازگردانی","Reset"),()=>{if(confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?")))draw(data);});
@@ -94,31 +108,36 @@ function networkPanel(section){
         desk.inert=true;
         try{await save();}finally{desk.inert=false;}
       },true);
-      const test=routeTester(selectedListener,profile);
+      const test=routeTester(selectedListener,profile,()=>JSON.stringify(draft)!==baseline);
       const bulk=batchTester(selectedListener,profile);
-      const live=serviceRoutes();
-      const roster=serviceRoutes();
+      const services=shared?viewServices():null;
+      const comparison=h("div",{hidden:true});
       const stats=routeMeters(selectedListener,data);
       const tools=ruleFiles(profile,editor.redraw);
+      const fold=(label,...items)=>h("details",{class:"net-detail"},h("summary",{},label),...items);
       const panes=[
-        ["rules",i18n("قوانین مسیر","Route rules"),h("div",{class:"stack"},editor.manual,roster.node,tools)],
-        ["paths",i18n("مسیر سرویس‌ها","Service routes"),live.node],
-        ["layers",i18n("دسته‌ها و پیش‌فرض","Categories and default"),editor.categories],
-        ["test",i18n("آزمایش مسیر","Test route"),h("div",{class:"stack"},test.node,bulk.node)],
-        ["dns",i18n("DNS و جغرافیا","DNS and geography"),h("div",{class:"stack"},dns,geoPanel())],
-        ["stats",i18n("آمار قوانین","Rule statistics"),stats.node]
-      ];
+        shared&&["paths",i18n("سرویس‌ها","Services"),h("div",{class:"stack"},services,comparison)],
+        ["rules",i18n("قوانین","Rules"),h("div",{class:"stack"},
+          !shared&&netCard(listener.Name,
+            netNote(profile.Fixed?i18n("گذرگاه ثابت: ","Fixed exit: ")+routeName(profile.Fixed):
+              i18n("این دالان مستقل است. برای تغییر فهرست مقصدها و گذرگاه، دالان را ویرایش کنید.","This lane is independent. Edit the lane to change its destinations and exit.")),
+            netButton(i18n("ویرایش دالان","Edit lane"),()=>{editLaneID=listener.ID;location.hash="#lanes";})),
+          !profile.Fixed&&editor.manual,
+          shared&&fold(i18n("دسته‌ها و مسیر پیش‌فرض","Categories and default"),editor.categories),
+          !profile.Fixed&&fold(i18n("ورود و خروج فایل قوانین","Import and export rules"),tools),
+          fold(i18n("آمار قوانین","Rule statistics"),stats.node))],
+        ["test",i18n("آزمایش مسیر","Test route"),h("div",{class:"stack"},test.node,fold(i18n("آزمایش گروهی","Batch test"),bulk.node))]
+      ].filter(Boolean);
       const nav=h("nav",{class:"route-nav","aria-label":i18n("ابزارهای روتینگ","Routing tools")});
       const content=h("div",{class:"route-body"});
       function show(key){
-        activePane=key;
+        activePane=panes.some(([id])=>id===key)?key:"rules";
+        history.replaceState({pane:activePane,listener:selectedListener,compare:comparing},"");
         panes.forEach(([id,,node],i)=>{
-          node.hidden=id!==key;
-          nav.children[i].setAttribute("aria-pressed",String(id===key));
+          node.hidden=id!==activePane;
+          nav.children[i].setAttribute("aria-pressed",String(id===activePane));
         });
-        if(key==="stats")stats.refresh();
-        if(key==="paths")live.refresh();
-        if(key==="rules")roster.refresh();
+        if(activePane==="paths")desk.refreshLive();
       }
       for(const [id,title,node] of panes){
         nav.append(h("button",{type:"button",onclick:()=>show(id)},routeIcon(id),title));
@@ -127,8 +146,8 @@ function networkPanel(section){
       const summary=h("div",{class:"route-summary"});
       function totals(){
         const count=profile.Rules.filter(r=>!r.Disabled).length;
-        const fallback=profile.Fixed||profile.Default||(listener && draft.Main.Default)||S.settings.other||"direct";
-        fill(summary,routeMetric(i18n("قانون فعال","Active rules"),fa(count)),routeMetric(i18n("سرویس روشن","Enabled services"),fa(S.services.filter(s=>s.enabled).length)),
+        const fallback=profile.Lane?(profile.Lane==="iran-split"?profile.World:"block"):profile.Fixed||profile.Default||(listener && draft.Main.Default)||S.settings.other||"direct";
+        fill(summary,routeMetric(i18n("قانون فعال","Active rules"),fa(count)),shared?routeMetric(i18n("سرویس روشن","Enabled services"),fa(S.services.filter(s=>s.enabled).length)):routeMetric(i18n("گذرگاه","Exit"),routeName(profile.Fixed||profile.Primary)),
           routeMetric(i18n("گذرگاه متصل","Online exits"),fa(S.exits.filter(x=>x.enabled&&liveExit(x.id).up).length)),
           routeMetric(profile.Fixed?i18n("خروجی ثابت","Fixed exit"):i18n("مسیر پیش‌فرض","Default route"),routeName(fallback)));
       }
@@ -139,7 +158,8 @@ function networkPanel(section){
         state.textContent=dirty?i18n("تغییرات ذخیره نشده","Unsaved changes"):i18n("تنظیمات ذخیره شده","Settings saved");
         state.dataset.dirty=String(dirty);
         reset.hidden=!dirty;
-        roster.node.hidden=!!profile.Fixed || !!profile.Rules.length;
+        commit.hidden=!dirty;
+        state.hidden=!dirty;
         commit.disabled=!dirty;
         if(previous!==current){
           previous=current;
@@ -150,18 +170,41 @@ function networkPanel(section){
         }
       }
       const desk=h("div",{class:"route-work",oninput:sync,onchange:sync,onclick:sync},
-        h("div",{class:"route-bar"},netField(i18n("پورت ورودی","Inbound port"),pick),netRow(state,reset,commit),out),
-        summary,h("div",{class:"route-layout"},nav,content));
+        h("div",{class:"route-bar"},h("div",{class:"inbound-title"},routeIcon("paths"),
+          h("strong",{},i18n("پورت ورودی","Inbound port")),h("a",{href:"#lanes"},i18n("مدیریت دالان‌ها","Manage lanes"))),
+          pick,netRow(state,reset,commit),out),
+        profile.Lane&&netNote(i18n("دالان مستقل است. دسته‌ها و مسیر سرویس‌های عمومی اعمال نمی‌شوند. فقط دالان سفارشی قوانین دستی مجاز را می‌پذیرد؛ در بقیه فقط قوانین مسدودسازی اعمال می‌شوند.","Independent lane. Global services and categories are ignored. Manual rules are deny-only outside Custom mode.")),
+        h("div",{class:"route-layout"},nav,content));
+      panes.find(([key])=>key==="rules")[2].prepend(summary);
+      desk.compare=enabled=>{
+        comparing=enabled;
+        services.hidden=enabled;
+        comparison.hidden=!enabled;
+        if(enabled){
+          access.compare=true;
+          comparison.replaceChildren(viewTests());
+        }
+        show("paths");
+      };
+      desk.testService=sv=>{show("test");test.run(sv);};
       desk.refreshLive=()=>{
         totals();
-        if(activePane==="paths")live.refresh();
-        if(activePane==="rules"&&!roster.node.hidden)roster.refresh();
-        if(activePane==="stats")stats.refresh();
+        if(activePane==="paths" && shared){
+          if(!comparing)refreshServices(services);
+          else if(!comparison.contains(document.activeElement)){
+            const offset=$(".matrix-scroll",comparison)?.scrollLeft;
+            drawAccess($(".access-results",comparison));
+            if(offset && $(".matrix-scroll",comparison))$(".matrix-scroll",comparison).scrollLeft=offset;
+          }
+        }
+        if(activePane==="rules" && stats.node.parentElement.open)stats.refresh();
       };
+      stats.node.parentElement.ontoggle=()=>{if(stats.node.parentElement.open)stats.refresh();};
       desk.addEventListener("rulesimported",sync);
       root.replaceChildren(desk);
       totals();
       const initial=takePanelIndex(panes.length,-1);
+      if(shared&&comparing){const previous=activePane;desk.compare(true);activePane=previous;}
       show(initial<0 ? activePane : panes[initial][0]);
       sync();
     }
@@ -172,6 +215,8 @@ function networkPanel(section){
 }
 
 function profileEditor(profile,categories,traffic,extra){
+  const denyOnly=profile.Lane && profile.Lane!=="custom";
+  const choices=denyOnly?targets().filter(([id])=>id==="block"):targets();
   profile.Rules ||= [];
   profile.Categories ||= {};
   const rows=h("div",{class:"rule-list"});
@@ -265,7 +310,7 @@ function profileEditor(profile,categories,traffic,extra){
       line.append(title,
         netNote(i18n(`${fa(count?.Connections||0)} اتصال · ${fa(count?.Bytes||0)} بایت از شروع برنامه`,`${fa(count?.Connections||0)} connections · ${fa(count?.Bytes||0)} bytes since startup`)),
         h("div",{class:"row2"},field("Name",i18n("نام قانون","Rule name"),i18n("نام","Name")),
-          netField(i18n("خروجی","Exit"),netSelect(targets(),r.Target,ev=>{r.Target=ev.target.value;caption();}))),
+          netField(i18n("خروجی","Exit"),netSelect(choices,r.Target,ev=>{r.Target=ev.target.value;caption();}))),
         field("Domains",i18n("دامنه‌ها · هر خط یک الگو","Domain patterns, one per line"),"example.com\nfull:example.org\nkeyword:news\nregexp:^api\\.\ngeosite:google",true),
         field("IPs",i18n("IP و محدوده","IPs and ranges"),"1.1.1.1\n8.8.8.0/24\ngeoip:ir",true),
         h("div",{class:"row2"},field("Ports",i18n("پورت یا بازه","Port or range"),"80,443,8000-9000"),
@@ -284,14 +329,14 @@ function profileEditor(profile,categories,traffic,extra){
   rows.oninput=rows.onchange=e=>{if(!search.value&&!filter.value&&!e.target.matches(".rule-check"))summarize();};
   redraw();
   function create(initial){
-    rules.push({Name:"",Target:"direct",...initial});
+    rules.push({Name:"",Target:denyOnly?"block":"direct",...initial});
     redraw(rules.length-1);
     const row=$("details[open]",rows);
     row.scrollIntoView({block:"nearest"});
     $("input",row).focus({preventScroll:true});
   }
   const destination=netInput("","example.com / 192.0.2.1");
-  const quickTarget=netSelect(targets(),"direct"),quickError=netOutput();
+  const quickTarget=netSelect(choices,denyOnly?"block":"direct"),quickError=netOutput();
   function quickRule(){
     const value=destination.value.trim();
     const ip=value.includes(":")||/^[\d.]+(?:\/\d+)?$/.test(value);
@@ -308,12 +353,12 @@ function profileEditor(profile,categories,traffic,extra){
     h("div",{class:"rule-tools field"},search,filter,netButton(i18n("＋ افزودن قانون","\uff0b Add rule"),()=>create({}),true)),
     h("details",{class:"net-detail"},h("summary",{},i18n("افزودن سریع دامنه یا IP","Quick add domain or IP")),
       netRow(netField(i18n("مقصد","Destination"),destination),netField(i18n("خروجی","Exit"),quickTarget),netButton(i18n("افزودن به پیش‌نویس","Add to draft"),quickRule)),quickError),
-    h("div",{class:"rule-presets"},h("b",{},i18n("الگوی آماده","Presets")),
+    !denyOnly&&h("div",{class:"rule-presets"},h("b",{},i18n("الگوی آماده","Presets")),
       [[i18n("تبلیغات","Ads"),{Domains:"geosite:category-ads-all",Target:"block"}],[i18n("ایران مستقیم","Iran direct"),{IPs:"geoip:ir"}],
        [i18n("وب امن","HTTPS"),{Ports:"443",Network:"tcp"}],[i18n("مسدودسازی تورنت","Block torrents"),{Network:"tcp",Torrent:true,Target:"block"}]]
        .map(([name,fields])=>netButton(name,()=>create({Name:name,...fields})))),
     warning,group,rows,noMatch,
-    netNote(i18n("اولین قانون منطبق ملاک است. مسیر ثابت و اولویت سرویس بر قوانین عادی مقدم‌اند؛ قانون مسدودسازیِ منطبق همچنان اعمال می‌شود.","The first matching rule counts. Pins and priorities override ordinary routes. A matching block still applies.")),
+    !profile.Lane&&netNote(i18n("اولین قانون منطبق ملاک است. مسیر ثابت و اولویت سرویس بر قوانین عادی مقدم‌اند؛ قانون مسدودسازیِ منطبق همچنان اعمال می‌شود.","The first matching rule counts. Pins and priorities override ordinary routes. A matching block still applies.")),
     h("details",{class:"net-detail"},h("summary",{},i18n("راهنمای الگوها","Pattern guide")),
       netNote(i18n("دامنه ساده شامل زیردامنه است. برای تطبیق دقیق، بخشی و عبارت منظم از full:، keyword: و regexp: استفاده کنید. فهرست‌های داخلی با geosite: و geoip: و فایل‌های پوشه geo یا 3x-ui با ext:filename.dat:tag خوانده می‌شوند.","Domains include subdomains. Use full: for exact matches, keyword: for substrings and regexp: for regex. Use geosite: or geoip: for built-in lists and ext:filename.dat:tag for geo or 3x-ui files."))));
   const categoriesCard=netCard(i18n("دسته‌های هوشمند","Smart categories"),netNote(i18n("پس از قوانین دستی، ابتدا مسیر سرویس‌های روشن و سپس دسته‌های زیر بررسی می‌شود.","After manual rules, enabled services are checked before these categories.")),
@@ -332,17 +377,17 @@ function profileEditor(profile,categories,traffic,extra){
       netNote(i18n("در حالت ثابت اگر گذرگاه در دسترس نباشد، اتصال رد می‌شود.","Fixed mode rejects connections if the selected exit is unavailable."))),categoriesCard)};
 }
 
-function routeTester(id,profile){
+function routeTester(id,profile,dirty){
   const host=netInput("","example.com"),port=netInput("443","","number"),protocol=netSelect([["tcp","TCP"],["udp","UDP"],["torrent","BitTorrent"]]);
   const out=netOutput();
   host.required=port.required=true;
   port.min=1;port.max=65535;
-  const run=h("button",{class:"pill dark",type:"submit"},i18n("مقایسه مسیرها","Compare routes"));
+  const run=h("button",{class:"pill dark",type:"submit"},i18n("بررسی مسیر","Check route"));
   let revision=0;
   function invalidate(){revision++;out.replaceChildren();run.disabled=false;}
   function result(title,d){
     const x=exitOf(d.Target);
-    const stages={protection:i18n("حفاظت","Protection"),fixed:i18n("پورت ثابت","Fixed port"),deny:i18n("منع دستی","Manual block"),selection:i18n("انتخاب سرویس","Service selection"),
+    const stages=profile.Lane?{protection:i18n("حفاظت","Protection"),lane:i18n("سیاست دالان","Lane policy"),"lane-iran":i18n("ایران","Iran"),"lane-default":i18n("خارج از فهرست","Unlisted")}:{protection:i18n("حفاظت","Protection"),fixed:i18n("پورت ثابت","Fixed port"),deny:i18n("منع دستی","Manual block"),selection:i18n("انتخاب سرویس","Service selection"),
       manual:i18n("قانون دستی","Manual rule"),automatic:i18n("انتخاب خودکار","Automatic"),category:i18n("دسته","Category"),fallback:i18n("پیش‌فرض","Default")};
     if(d.Stage==="udp")stages.udp=i18n("محدودیت UDP","UDP restriction");
     return h("div",{class:"route-result","data-block":String(d.Target==="block")},
@@ -360,6 +405,15 @@ function routeTester(id,profile){
     run.disabled=true;
     out.textContent=i18n("در حال بررسی مسیرها…","Checking routes\u2026");
     try{
+      if(!dirty()){
+        const saved=await api("POST","routing/test",q);
+        if(token!==revision)return;
+        const sv=!profile.Lane&&!profile.Fixed&&S.services.find(s=>s.enabled&&s.domains.some(d=>d.toLowerCase()===q.Host.toLowerCase()));
+        fill(out,result(i18n("تصمیم قوانین ذخیره‌شده","Saved rule decision"),saved),
+          sv&&q.Network==="tcp"&&q.Port===443&&!q.Torrent&&saved.Target!=="block"&&
+            inspectBox(sv,saved.Target));
+        return;
+      }
       const [saved,preview]=await Promise.all([api("POST","routing/test",q),api("POST","routing/preview",{...q,Profile:profile})]);
       if(token!==revision)return;
       fill(out,h("strong",{},saved.Target===preview.Target?i18n("خروجی تغییر نمی‌کند","Exit unchanged"):i18n("خروجی تغییر می‌کند","Exit will change")),
@@ -369,11 +423,14 @@ function routeTester(id,profile){
   }
   const form=h("form",{class:"route-query",onsubmit:compare,oninput:invalidate},
     netField(i18n("دامنه یا IP","Domain or IP"),host),netField(i18n("پورت","Port"),port),netField(i18n("شبکه","Network"),protocol),run);
-  const sites=S.services.filter(x=>x.enabled && x.domains?.length).slice(0,6);
+  const sites=profile.Lane?[]:S.services.filter(x=>x.enabled && x.domains?.length).slice(0,6);
   const node=netCard(i18n("آزمایش مسیر","Test route"),form,sites.length?netRow(...sites.map(sv=>
     netButton(sv.name,()=>{host.value=sv.domains[0];invalidate();form.requestSubmit();}))):null,
     out,netNote(i18n("هر دو مسیر با DNS ذخیره‌شده بررسی می‌شوند. این آزمون مسیر را مشخص می‌کند و اتصال به سایت را نمی‌سنجد.","Both routes use saved DNS. This predicts routing without testing site access.")));
-  return {node,invalidate};
+  return {node,invalidate,run(sv){
+    host.value=sv.domains[0];protocol.value="tcp";port.value="443";
+    invalidate();form.requestSubmit();host.focus();
+  }};
 }
 function dnsEditor(draft){
   const host=netInput("","example.ir"),out=netOutput();
@@ -408,8 +465,20 @@ function geoPanel(){
     }),out);
 }
 
-function proxyPanel(draft,save,out){
-  const rows=h("div",{class:"stack"});
+let editLaneID="";
+function proxyPanel(draft,save,out,usage={},stats={}){
+  const modes=laneKinds();
+  const rows=h("div",{class:"stack lane-list"});
+  const readings=new Map();
+  let nextRefresh=0;
+  rows.refreshLive=async()=>{
+      if(!readings.size || rows.hidden || Date.now()<nextRefresh)return;
+    nextRefresh=Date.now()+10000;
+    try{
+      const data=await api("GET","routing");
+      for(const [id,update] of readings)update(data.usage?.["lane:"+id],data.lanes?.[id]);
+    }catch{for(const update of readings.values())update(null,null,true);}
+  };
   const main={ID:"",Name:i18n("اصلی","Main"),Port:S.proxy.port,Listen:S.proxy.listen,User:S.proxy.user,Pass:S.proxy.pass};
   function renderRows(){
     rows.replaceChildren();
@@ -419,38 +488,166 @@ function proxyPanel(draft,save,out){
       const server={address,port:x.Port};
       if(x.User)server.users=[{user:x.User,pass:x.Pass}];
       const snippet={tag:x.ID?"darvazeh-"+x.ID:"darvazeh",protocol:"socks",settings:{servers:[server]}};
-      rows.append(h("div",{class:"net-port"},h("b",{},x.Name," · ",ltr(`${address}:${x.Port}`)),
-        netRow(netButton(i18n("روتینگ","Routing"),()=>{selectedListener=x.ID;location.hash="#routing";}),
+      const observed=netOutput(),summary=h("small",{class:"lane-reading"});
+      const profile=x.Profile||{},type=profile.Fixed?"fixed":profile.Lane||"";
+      if(profile.Lane){
+        const read=(u,s,failed)=>fill(summary,failed?i18n("دریافت آمار ناموفق بود","Statistics unavailable"):[
+          [i18n("فعال","Active"),fa(s?.active||0)],[i18n("مسدود","Blocked"),fa(s?.blocked||0)],
+          [i18n("امروز","Today"),volume(u?.day||0)],[i18n("ماه","Month"),volume(u?.month||0)]
+        ].map(([label,value])=>h("span",{},label,h("bdi",{dir:"ltr"},value))));
+        readings.set(x.ID,read);read(usage["lane:"+x.ID],stats[x.ID]);
+      }
+      const learn=action=>async()=>{
+        try{
+          const list=await api("POST","lane-learning",{id:x.ID,action});
+          observed.replaceChildren(action==="start"?i18n("مشاهده برای ۵ دقیقه فعال شد.","Observing for five minutes."):
+            list.length?h("pre",{dir:"ltr"},list.join("\n")):i18n("فهرست خالی است.","Empty list."));
+        }catch(err){observed.textContent=err.message;}
+      };
+      const kind=modes.find(m=>m[0]===type)?.[1];
+      rows.append(h("article",{class:"lane-record"},
+        h("div",{class:"lane-caption"},h("bdi",{class:"port-number",dir:"ltr"},x.Port),
+          h("strong",{dir:"auto"},x.Name),h("span",{},kind),profile.Lane&&profile.Paused&&h("b",{},i18n("متوقف","Paused"))),
+        netRow(ltr(`${address}:${x.Port}`),routeIcon("paths"),h("bdi",{},type?routeName(profile.Fixed||profile.Primary):i18n("مسیرهای مشترک","Shared routes")),
+          profile.Lane&&profile.Alternate&&netNote(i18n("جایگزین: ","Backup: ")+routeName(profile.Alternate))),
+        profile.Lane&&summary,
+        netRow(netButton(i18n("مدیریت","Manage"),()=>x.ID?edit(x):location.hash="#connect",true),
+          netButton(i18n("راه‌نامه","Routing"),()=>{selectedListener=x.ID;location.hash="#routing";}),
+          netButton(i18n("اتصال به اویرا","Connect to Ovira"),()=>{
+            const tag=prompt(i18n("تگ اینباند اویرا یا Xray","Ovira or Xray inbound tag"))?.trim();
+            if(tag)copy(JSON.stringify({outbounds:[snippet],routing:{rules:[{type:"field",inboundTag:[tag],outboundTag:snippet.tag}]}},null,2));
+          })),
+        h("details",{class:"net-detail"},h("summary",{},i18n("کپی و گزینه‌های بیشتر","Copy and more options")),
+          x.ID&&netNote(i18n("شناسه ربات: ","Bot ID: ")+x.ID),netRow(
           netButton(i18n("کپی SOCKS5","Copy SOCKS5"),()=>copy(`socks5://${credentials}${address}:${x.Port}`)),
           netButton(i18n("کپی Xray","Copy Xray"),()=>copy(JSON.stringify(snippet,null,2))),
-          x.ID&&netButton(i18n("ویرایش","Edit"),()=>edit(x)),
+          x.ID&&netButton(i18n("تکثیر","Duplicate"),()=>edit({...structuredClone(x),ID:"",Port:"",User:"",Pass:"",Listen:"127.0.0.1"})),
           x.ID&&netButton(i18n("حذف","Delete"),async()=>{if(confirm(i18n("پورت و قوانین آن حذف شوند؟","Delete this port and its rules?"))){
             const prev=draft.Extra;draft.Extra=prev.filter(y=>y!==x);
             try{await save();}catch(e){draft.Extra=prev;toast(e.message,true);}
-          }},"danger"))));
+          }},"danger"))),
+        x.Profile?.Lane&&h("details",{class:"net-detail"},h("summary",{},i18n("یادگیری مقصدها","Learn destinations")),
+          netNote(i18n("حداکثر ۱۰۰ مقصد در حافظه برای ۵ دقیقه. شروع، فهرست قبلی را پاک می‌کند. مقصدها را پیش از افزودن دستی بررسی کنید.","Up to 100 destinations in memory for five minutes. Start clears the previous list. Review before adding manually.")),
+          netRow(netButton(i18n("شروع","Start"),learn("start")),netButton(i18n("مشاهده","Show"),learn("show")),netButton(i18n("پاک کردن","Clear"),learn("clear"))),observed)));
     }
   }
-  const form=h("div",{class:"stack",hidden:true});
+  const form=h("div",{class:"stack lane-wizard",hidden:true});
+  const create=netButton(i18n("＋ ساخت دالان","＋ New lane"),()=>edit(),true);
   function edit(x){
     const name=netInput(x?.Name),port=netInput(x?.Port,"1081","number"),user=netInput(x?.User),pass=netInput(x?.Pass,"","password");
     name.dir="auto";
     const listen=netSelect([["127.0.0.1",i18n("فقط سرور","Local only")],["0.0.0.0",i18n("عمومی با رمز","Public with password")]],x?.Listen);
-    const fixed=netSelect([["",i18n("با روتینگ","Routed")],...targets().map(([id,n])=>[id,i18n("ثابت · ","Fixed \u00b7 ")+n])],x?.Profile.Fixed);
-    form.hidden=false;
-    form.replaceChildren(h("div",{class:"net-cats"},netField(i18n("نام","Name"),name),netField(i18n("پورت","Port"),port),
-      netField(i18n("دسترسی","Access"),listen),netField(i18n("حالت","Mode"),fixed),netField(i18n("نام کاربری","Username"),user),netField(i18n("رمز · عمومی حداقل ۸ حرف","Password \u00b7 at least 8 characters for public access"),pass)),
-      netRow(netAction(i18n("ذخیره پورت","Save port"),out,async()=>{
+    if(!x?.Port){
+      const used=new Set([main.Port,...draft.Extra.map(row=>row.Port),S.panel_address.port]);
+      let candidate=main.Port;
+      do{candidate=candidate>=65535?1024:candidate+1;}while(used.has(candidate));
+      port.value=candidate;
+    }
+    const p=structuredClone(x?.Profile||{}),fixed=netSelect(targets(),p.Fixed||"direct");
+    let mode=p.Fixed?"fixed":p.Lane||"";
+    let selected=!!x;
+    const exits=targets().filter(([id])=>id!=="block");
+    const primary=netSelect(exits,p.Primary||"direct"),alternate=netSelect([["","—"],...exits],p.Alternate),world=netSelect(targets(),p.World||"direct");
+    const domains=netText(p.AllowDomains,"game.example"),deny=netText(p.DenyDomains,"example.com"),ips=netText(p.AllowIPs,"IP / CIDR"),dns=netInput(p.LaneDNS,i18n("سیستم","System"));
+    const daily=netInput((p.Daily||0)/1048576,"0","number"),monthly=netInput((p.Monthly||0)/1048576,"0","number");
+    const check=k=>h("input",{type:"checkbox",checked:!!p[k]});
+    const paused=check("Paused"),udp=check("NoUdp"),quic=check("NoQuic"),smart=check("SmartGame");
+    const max=netInput(p.MaxConnections||0,"0","number");
+    const speed=netInput((p.BytesPerSecond||0)/1024,"0","number");
+    const presets={"Steam":["steampowered.com","steamcommunity.com","steamserver.net"],"Xbox":["xboxlive.com","xboxservices.com"],"PlayStation":["playstation.net","playstation.com"],"Riot":["riotgames.com","pvp.net"],"Epic":["epicgames.com","easyanticheat.net"],"PUBG Mobile":["pubgmobile.com"],"Call of Duty":["callofduty.com","activision.com"]};
+    const games=h("details",{class:"net-detail"},h("summary",{},i18n("دامنه‌های پیشنهادی بازی","Game domain suggestions")),
+      netNote(i18n("هر دکمه دامنه‌های اولیه را برای بازبینی به فرم اضافه می‌کند. بعضی از آن‌ها سایت و فروشگاه را نیز باز می‌کنند. برای محدودیت دقیق‌تر فقط میزبان‌های مورد نیاز را نگه دارید.","Buttons add starter domains for review. Some include websites and stores. Keep only required hosts for stricter filtering.")),
+      netRow(...Object.entries(presets).map(([title,entries])=>netButton(title,()=>{domains.value=[...new Set([...domains.value.split(/[\s,]+/).filter(Boolean),...entries])].join("\n");}))));
+    const advanced=h("details",{class:"net-detail"},h("summary",{},i18n("پیشرفته · سرعت، مصرف، DNS و UDP","Advanced · rate, quotas, DNS and UDP")),
+      netNote(i18n("صفر یعنی نامحدود. DNS تونل بر DNS دالان مقدم است.","Zero means unlimited. Tunnel DNS takes precedence.")),
+      h("div",{class:"net-cats"},netField("DNS",dns),netField(i18n("روزانه (MiB)","Daily (MiB)"),daily),netField(i18n("ماهانه (MiB)","Monthly (MiB)"),monthly)),
+      netField(i18n("سقف اتصال هم‌زمان","Concurrent sessions"),max),
+      netField(i18n("مجموع سرعت ارسال و دریافت (KiB/s) · صفر نامحدود","Combined rate (KiB/s) · 0 unlimited"),speed),
+      netRow(h("label",{},paused,i18n(" توقف"," Pause")),h("label",{},udp,i18n(" بستن UDP"," Block UDP")),h("label",{},quic,i18n(" بستن QUIC"," Block QUIC"))));
+    const hints=[i18n("قوانین مشترک و اولویت سرویس‌ها","Shared rules and service priorities"),
+      i18n("فقط مقصدهای بازی در فهرست مجاز","Only listed game destinations"),
+      i18n("مسدودسازی مقصدهای غیرایرانی","Block non-Iranian destinations"),
+      i18n("دو مسیر جدا برای ایران و جهان","Separate Iranian and global exits"),
+      i18n("یک مسیر برای همهٔ مقصدها","One exit for every destination"),
+      i18n("فهرست مجاز و قوانین مستقل","Independent allowlist and rules")];
+    const choices=h("div",{class:"lane-choices"},modes.map(([key,label],i)=>
+      h("button",{type:"button","data-mode":key,onclick:()=>{
+        selected=true;
+        if(mode!==key){
+          if((domains.value||ips.value||p.Rules?.length)&&!confirm(i18n("با تغییر نوع دالان، فهرست مجاز و قوانین قبلی پاک می‌شوند. ادامه می‌دهید؟","Changing type clears the allowlist and previous rules. Continue?")))return;
+          mode=key;form.dataset.dirty="true";
+          domains.value=ips.value="";
+          p.Rules=[];
+        }
+        step(1);
+      }},routeIcon(["layers","test","dns","paths","lock","settings"][i]),h("b",{},label),h("small",{},hints[i]))));
+    const connection=h("div",{class:"stack"},
+      h("div",{class:"net-cats"},netField(i18n("نام","Name"),name),netField(i18n("پورت پیشنهادی","Suggested port"),port),
+        netField(i18n("دسترسی","Access"),listen),netField(i18n("نام کاربری","Username"),user),netField(i18n("رمز · عمومی حداقل ۸ حرف","Password · at least 8 characters for public access"),pass)),
+      netNote(i18n("آزاد بودن پورت هنگام ذخیره بررسی می‌شود. برای دسترسی عمومی، فایروال را محدود کنید.","The port is checked on save. Restrict public access with your firewall.")));
+    const saveButton=netAction(i18n("ذخیره دالان","Save lane"),out,async()=>{
+        if(!name.value.trim() || !Number.isInteger(+port.value) || +port.value<1 || +port.value>65535)throw Error(i18n("نام و پورت معتبر وارد کنید.","Enter a name and a valid port."));
+        if(listen.value==="0.0.0.0" && x?.Listen!==listen.value&&!confirm(i18n("دسترسی عمومی فعال شود؟","Enable public access?")))return i18n("لغو شد","Cancelled");
         const item={ID:x?.ID||"p"+crypto.getRandomValues(new Uint32Array(1))[0],Name:name.value.trim(),Port:Number(port.value),
-          Listen:listen.value,User:user.value.trim(),Pass:pass.value,Profile:{...x?.Profile,Fixed:fixed.value}};
+          Listen:listen.value,User:user.value.trim(),Pass:pass.value,Profile:{...p,Fixed:mode==="fixed"?fixed.value:"",Lane:mode==="fixed"?"":mode,
+            SmartGame:mode==="gaming"&&smart.checked,
+            Primary:primary.value,Alternate:alternate.value,World:world.value,AllowDomains:domains.value.trim(),DenyDomains:deny.value.trim(),AllowIPs:ips.value.trim(),LaneDNS:dns.value.trim(),
+            BytesPerSecond:Math.round(Number(speed.value)*1024),MaxConnections:Number(max.value),Daily:Math.round(Number(daily.value)*1048576),Monthly:Math.round(Number(monthly.value)*1048576),Paused:paused.checked,NoUdp:udp.checked,NoQuic:quic.checked}};
         const prev=draft.Extra;
-        draft.Extra=x?prev.map(y=>y===x?item:y):[...prev,item];
-        try{await save();}finally{draft.Extra=prev;}
-      },true),netButton(i18n("انصراف","Cancel"),()=>form.hidden=true,"ghost")),out);
-    form.scrollIntoView({block:"nearest"});
+        draft.Extra=x?.ID?prev.map(y=>y===x?item:y):[...prev,item];
+        form.inert=true;
+        try{await save();}finally{draft.Extra=prev;form.inert=false;}
+      },true);
+    const heading=h("h3",{tabindex:"-1"});
+    const content=h("div",{class:"stack"});
+    const controls=netRow();
+    function step(index){
+      const iran=mode.startsWith("iran");
+      const label=modes.find(([key])=>key===mode)[1];
+      heading.textContent=fa(index+1)+" / "+fa(3)+" · "+[i18n("انتخاب کاربرد","Choose purpose"),label,i18n("اتصال","Connection")+" · "+label][index];
+      for(const b of choices.children)b.setAttribute("aria-pressed",String(selected&&b.dataset.mode===mode));
+      for(const select of [primary,alternate]){
+        select.querySelector('[value="direct"]').disabled=iran;
+        if(iran && select.value==="direct")select.value="";
+        if(!iran && select===primary && !select.value)select.value="direct";
+      }
+      if(index===0)fill(content,choices);
+      else if(index===2)fill(content,connection);
+      else if(!mode)fill(content,netNote(i18n("سرویس‌های عمومی روی این ورودی اعمال می‌شوند. پس از ذخیره می‌توانید قوانین اختصاصی اضافه کنید.","Shared services apply. Add input rules after saving.")));
+      else if(mode==="fixed")fill(content,netField(i18n("گذرگاه ثابت","Fixed exit"),fixed));
+      else fill(content,
+        netNote(iran?i18n("اتصال ایران فقط با گذرگاه تأییدشدهٔ IR ممکن است. دامنه و IP اضافی هم به ایران می‌روند.","Iran requires a verified IR exit. Additional domains and IPs also use Iran."):
+          i18n("مقصدهای خارج از فهرست به‌صورت پیش‌فرض مسدودند.","Unlisted destinations are blocked by default.")),
+        h("div",{class:"net-cats"},netField(iran?i18n("گذرگاه ایران","Iran exit"):i18n("گذرگاه اصلی","Primary exit"),primary),
+          netField(i18n("جایگزین","Backup"),alternate),mode==="iran-split"&&netField(i18n("گذرگاه جهانی","World exit"),world)),
+        mode==="gaming"&&h("label",{},smart,i18n(" انتخاب هوشمند بین دو گذرگاه با توجه به تأخیر، نوسان و خطاهای آزمون سلامت"," Choose between two exits using health probe delay, variation and failures")),
+        mode==="gaming"&&games,netField(iran?i18n("دامنه‌های اضافی ایران","Additional Iranian domains"):i18n("دامنه‌های مجاز","Allowed domains"),domains),
+        netField("IP / CIDR",ips),netField(i18n("دامنه‌های مسدود","Blocked domains"),deny),advanced);
+      fill(controls,index>0&&netButton(i18n("قبلی","Back"),()=>step(index-1)),
+        index===1&&netButton(i18n("ادامه","Next"),()=>{
+          if(iran&&!primary.value){out.textContent=i18n("گذرگاه ایران را انتخاب کنید.","Choose an Iranian exit.");return;}
+          if(mode==="gaming"&&smart.checked&&(!alternate.value||[primary.value,alternate.value].includes("direct"))){out.textContent=i18n("برای انتخاب هوشمند دو گذرگاه قابل پایش انتخاب کنید.","Select two monitored exits for smart routing.");return;}
+          if(mode&&mode!=="fixed"&&primary.value===alternate.value){out.textContent=i18n("جایگزین باید متفاوت باشد.","Choose a different backup.");return;}
+          step(2);
+        },true),index===2&&saveButton,netButton(i18n("انصراف","Cancel"),()=>{
+          if(form.dataset.dirty==="true"&&!confirm(i18n("تغییرات کنار گذاشته شود؟","Discard changes?")))return;
+          form.hidden=true;form.dataset.dirty="false";rows.hidden=create.hidden=false;create.focus();
+        }));
+      out.replaceChildren();
+      if(form.isConnected)heading.focus();
+    }
+    rows.hidden=create.hidden=true;form.hidden=false;form.dataset.dirty="false";
+    form.oninput=()=>form.dataset.dirty="true";
+    games.onclick=()=>form.dataset.dirty="true";
+    form.replaceChildren(heading,content,controls,out);
+    step(x?.ID?1:0);
   }
   renderRows();
-  return netCard(i18n("پورت‌های پروکسی","Proxy ports"),netNote(i18n("برای برنامه‌هایی که به قوانین جدا نیاز دارند پورت جدید بسازید. حالت «ثابت» فقط از خروجی انتخابی استفاده می‌کند. در حالت «با روتینگ» از دکمهٔ روتینگ همان پورت برای تنظیم قوانین استفاده کنید.","Create a port for apps needing separate rules. Fixed mode uses only the selected exit. In routed mode use Routing on that port to set rules.")),
-    netNote(i18n("نشانی SOCKS5 و پیکربندی Xray در صورت فعال بودن احراز هویت، رمز پروکسی را هم کپی می‌کنند.","SOCKS5 links and Xray configurations include the proxy password when authentication is enabled.")),rows,netButton(i18n("＋ افزودن پروکسی","\uff0b Add proxy"),()=>edit(),true),form);
+  const target=draft.Extra.find(x=>x.ID===editLaneID);
+  editLaneID="";
+  if(target)edit(target);
+  return netCard(i18n("ورودی‌های سرور","Server inputs"),create,form,
+    netNote(i18n("هر دالان یک پورت با دسترسی مشخص است. تنظیمات کپی‌شده ممکن است شامل رمز باشند.","Each lane is a port with its own access policy. Copied configurations may include a password.")),rows);
 }
 
 function mergeXray(text,snippet,categories,choices){

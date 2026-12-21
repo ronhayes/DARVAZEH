@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400">
+  <title>دالان کاروان‌سرا</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#437b84"/><stop offset=".6" stop-color="#eeb469"/><stop offset="1" stop-color="#fff5b6"/>
+    </linearGradient>
+    <linearGradient id="stone" x2=".9" y2=".4">
+      <stop stop-color="#39202a"/><stop offset=".5" stop-color="#834432"/><stop offset=".85" stop-color="#c37844"/><stop offset="1" stop-color="#f0ae63"/>
+    </linearGradient>
+    <linearGradient id="vault" x2="0" y2="1">
+      <stop stop-color="#201d2a"/><stop offset=".34" stop-color="#6f3427"/><stop offset=".82" stop-color="#c17b48"/><stop offset="1" stop-color="#54272a"/>
+    </linearGradient>
+    <linearGradient id="floor" x2="0" y2="1">
+      <stop stop-color="#ffce76"/><stop offset=".38" stop-color="#b0673c"/><stop offset="1" stop-color="#321e25"/>
+    </linearGradient>
+    <linearGradient id="wood">
+      <stop stop-color="#211821"/><stop offset=".54" stop-color="#733220"/><stop offset="1" stop-color="#331b21"/>
+    </linearGradient>
+    <radialGradient id="lamp">
+      <stop stop-color="#fff9ad"/><stop offset=".14" stop-color="#ffc14a" stop-opacity=".95"/>
+      <stop offset=".42" stop-color="#ff942e" stop-opacity=".45"/><stop offset="1" stop-color="#ff7322" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ffffdb"/><stop offset=".17" stop-color="#ffe694" stop-opacity=".95"/>
+      <stop offset=".6" stop-color="#ffb34d" stop-opacity=".36"/><stop offset="1" stop-color="#ff9734" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#0c1420"/><stop offset=".45" stop-color="#141323" stop-opacity=".45"/><stop offset="1" stop-color="#1d1323" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="brick" width="34" height="16" patternUnits="userSpaceOnUse">
+      <path d="M0 0H34V8H0z" fill="#ffc669" opacity=".08"/>
+      <path d="M0 0H34M0 8H34M11 0V8M28 8V16" fill="none" stroke="#321722" stroke-width="1.5" opacity=".6"/>
+      <path d="M0 1H33M12 9h15" stroke="#ffda8e" opacity=".32"/>
+    </pattern>
+    <g id="flower" stroke="#ddb569" stroke-width="1.4">
+      <path d="M0-25 7-17 18-18 17-7 25 0 17 7 18 18 7 17 0 25-7 17-18 18-17 7-25 0-17-7-18-18-7-17Z" fill="#126066"/>
+      <path d="M0-18 6-6 18 0 6 6 0 18-6 6-18 0-6-6ZM-12-12H12V12H-12Z" fill="#112f45" fill-rule="evenodd"/>
+      <circle r="5" fill="#ac512e"/><circle r="2" fill="#ffdf91"/>
+    </g>
+    <pattern id="tile" width="48" height="48" patternUnits="userSpaceOnUse">
+      <rect width="48" height="48" fill="#123542"/>
+      <path d="M0 12 12 0H36L48 12V36L36 48H12L0 36ZM0 0 48 48M0 48 48 0" stroke="#4da29c" stroke-width="2" fill="none"/>
+      <use href="#flower" transform="translate(24 24) scale(.9)"/>
+    </pattern>
+    <pattern id="lattice" width="20" height="20" patternUnits="userSpaceOnUse">
+      <rect width="20" height="20" fill="#281927"/>
+      <path d="M0 0 20 20M20 0 0 20M10 0V20M0 10H20" stroke="#986135" stroke-width="2"/>
+      <path d="M10 5 15 10 10 15 5 10Z" fill="#f48f37"/>
+    </pattern>
+    <g id="lantern">
+      <path d="M0-230V-37" stroke="#271523" stroke-width="4"/><path d="M0-230V-37" stroke="#e2994e" stroke-dasharray="4 4"/>
+      <circle r="100" fill="url(#lamp)"/>
+      <g stroke="#502523" stroke-width="2">
+        <path d="M-17-18 0-38 17-18 13 16 0 33-13 16Z" fill="#c57931"/>
+        <path d="M-13-15H13L10 13H-10Z" fill="#ffec86"/>
+        <path d="M-5-15H5L4 13H-4Z" fill="#ffffdc" stroke="#d07925"/>
+        <path d="M-18-18H18M-15 16H15M0 30V42" stroke-width="4"/>
+      </g>
+      <path d="M-17-20H17M-14 15H14" stroke="#ffe284" stroke-width="2"/>
+      <circle cy="-37" r="4" fill="#efae54"/><circle cy="43" r="3" fill="#efae54"/>
+    </g>
+    <!-- Each bay recedes toward the same point on the courtyard horizon. -->
+    <path id="half" d="M-230-300H0V-221C-77-188-160-126-160-34V113H-230Z"/>
+    <path id="rib" d="M-160 113V-34Q-160-146 0-221"/>
+    <g id="pier">
+      <use href="#half" fill="url(#vault)"/><use href="#half" fill="url(#brick)"/>
+      <path d="M-160 113-102 72V-22Q-102-96 0-142V-221Q-160-146-160-34Z" fill="url(#stone)"/>
+      <path d="M-160 113-102 72V-22Q-102-96 0-142V-221Q-160-146-160-34Z" fill="url(#brick)"/>
+      <g fill="none">
+        <use href="#rib" stroke="#402127" stroke-width="55"/>
+        <use href="#rib" stroke="#e4aa62" stroke-width="50"/>
+        <use href="#rib" stroke="#183544" stroke-width="46"/>
+        <use href="#rib" stroke="url(#tile)" stroke-width="37"/>
+        <use href="#rib" stroke="#ffcc77" stroke-width="40" stroke-dasharray="1.5 38" opacity=".7"/>
+        <use href="#rib" transform="scale(.85)" stroke="#522824" stroke-width="6"/>
+        <use href="#rib" transform="scale(.83)" stroke="#ffcb76" stroke-width="2"/>
+        <use href="#rib" transform="scale(.72)" stroke="#643228" stroke-width="17"/>
+        <use href="#rib" transform="scale(.72)" stroke="#e9a355" stroke-width="15" stroke-dasharray="2 10"/>
+      </g>
+      <path d="M-195-28H-130L-139-12H-187ZM-191 86H-133V99H-125V114H-201V99H-191Z" fill="#693623" stroke="#f2b762" stroke-width="2"/>
+      <path d="M-195-24H-133M-189-17H-137M-201 104H-126" stroke="#2a1824" stroke-width="4"/>
+      <path d="M-215-240H-31L-118-184-189-101Z" fill="url(#tile)" stroke="#ca8548" stroke-width="3"/>
+      <use href="#flower" transform="translate(-166 -198) scale(1.25)"/>
+      <use href="#lantern" transform="translate(-114 -62) scale(.48)"/>
+    </g>
+    <g id="bay">
+      <use href="#pier"/><use href="#pier" transform="scale(-1 1)"/>
+      <use href="#flower" transform="translate(0 -221) scale(.83)"/>
+    </g>
+    <g id="door">
+      <path d="M-75 0V-165Q-75-223 0-265Q75-223 75-165V0" fill="#150f1b" stroke="#492328" stroke-width="24"/>
+      <path d="M-75 0V-165Q-75-223 0-265Q75-223 75-165V0" fill="url(#lattice)" stroke="#e7a255" stroke-width="4"/>
+      <path d="M-65-151V0H65V-151Z" fill="url(#wood)" stroke="#211423" stroke-width="7"/>
+      <g fill="none" stroke="#b57036" stroke-width="2">
+        <path d="M0-151V0M-58-145H-8V-12H-58ZM58-145H8V-12H58ZM-64-102H64M-64-49H64"/>
+        <path d="M-58-145-8-102-58-49-8-12M58-145 8-102 58-49 8-12"/>
+        <circle cx="-14" cy="-76" r="6"/><circle cx="14" cy="-76" r="6"/>
+      </g>
+      <use href="#flower" transform="translate(0 -195) scale(1.1)"/>
+    </g>
+    <g id="edge">
+      <path d="M0 0H265L330 135V355L0 420Z" fill="url(#stone)"/>
+      <path d="M0 0H265L330 135V355L0 420Z" fill="url(#brick)"/>
+      <use href="#door" transform="translate(204 363) skewY(-10) scale(1.1 1.18)"/>
+      <path d="M0 22 302 85M0 40 302 100M0 335 310 302M0 376 315 329" stroke="#3a2027" stroke-width="9"/>
+      <path d="M0 0H107V400H0ZM263 0H292V362H263Z" fill="url(#tile)" stroke="#ce904d" stroke-width="5"/>
+      <path d="M0 0H480V23Q300 33 269 178Q209 54 0 34Z" fill="#1e202a" opacity=".55"/>
+      <path d="M0 0H360Q104 96 110 209V400H0Z" fill="url(#vault)"/>
+      <path d="M0 0H360Q104 96 110 209V400H0Z" fill="url(#brick)"/>
+      <path d="M100 400V210Q100 90 349 0" fill="none" stroke="url(#tile)" stroke-width="47"/>
+      <path d="M75 400V210Q75 82 297 0M125 400V210Q125 110 390 0" fill="none" stroke="#c78744" stroke-width="3"/>
+      <path d="M60 203H143L133 225H69ZM65 357H138V378H150V400H50V378H65Z" fill="url(#wood)" stroke="#d59c55" stroke-width="3"/>
+      <path d="M0 0H335V400H0Z" fill="url(#shade)"/>
+      <use href="#lantern" transform="translate(199 139) scale(1.07)"/>
+    </g>
+    <g id="jar">
+      <path d="M-15-70H15L12-52C38-45 23-10 14 0H-14C-23-10-38-45-12-52Z" fill="url(#stone)" stroke="#34202a" stroke-width="3"/>
+      <path d="M-23-39H23M-23-33H23M-15-67H15" stroke="#efbc75" stroke-width="3"/>
+    </g>
+    <g id="shelf">
+      <rect width="128" height="104" fill="#2d1b1c" stroke="#ad6837" stroke-width="6"/>
+      <path d="M10 9V46M21 9V46M32 16V46M44 8V46M54 12V46M65 9V46M73 9 84 46M93 9V46M105 16V46M116 9V46" stroke="#a2522e" stroke-width="8"/>
+      <path d="M28 58V96M42 58V96M60 62V96M74 59V96M94 62V96M107 60V96" stroke="#196166" stroke-width="11"/>
+      <path d="M5 15H63M6 40H122M23 68H115M23 89H115M0 50H128" stroke="#ecb664" stroke-dasharray="7 4" stroke-width="2"/>
+    </g>
+  </defs>
+  <rect width="960" height="400" fill="url(#sky)"/>
+  <circle cx="477" cy="223" r="23" fill="#fff6bf"/>
+  <path d="M390 250V229H433V188L437 177 441 188V222H449Q450 206 462 202Q474 208 475 222H500V195L504 186 508 195V227H552V250Z" fill="#82442b"/>
+  <path d="M0 400V250H960V400Z" fill="url(#floor)"/>
+  <g stroke="#602e27" fill="none" stroke-width="2">
+    <path d="M0 400 480 250 960 400M148 400 480 250 812 400M280 400 480 250 680 400M390 400 480 250 570 400"/>
+    <path d="M0 267H960M0 278H960M0 294H960M0 316H960M0 347H960M0 388H960"/>
+  </g>
+  <path d="M335 400 473 253H487L625 400Z" fill="#ffcc72" opacity=".46"/>
+  <path d="M0 0H960V400L708 365V0H252V365L0 400Z" fill="#362023"/>
+  <use href="#edge"/><use href="#edge" transform="translate(960) scale(-1 1)"/>
+  <g transform="translate(480 250)">
+    <use href="#bay" transform="scale(.186)"/>
+    <use href="#bay" transform="scale(.283)"/>
+    <use href="#bay" transform="scale(.43)"/>
+    <use href="#bay" transform="scale(.655)"/>
+    <use href="#bay"/>
+  </g>
+  <ellipse cx="480" cy="234" rx="135" ry="193" fill="url(#light)"/>
+  <path d="M457 258 399 400H559L497 258Z" fill="#ffdc86" opacity=".22"/>
+  <g fill="#fff1aa" opacity=".8">
+    <circle cx="409" cy="219" r="1.6"/><circle cx="438" cy="208" r="1"/><circle cx="420" cy="245" r="1"/>
+    <circle cx="521" cy="161" r="1.6"/><circle cx="548" cy="240" r="1.2"/><circle cx="526" cy="217" r="2"/>
+    <circle cx="510" cy="269" r="1.4"/><circle cx="450" cy="275" r="1"/><circle cx="404" cy="182" r="1.4"/>
+  </g>
+  <g fill="#4a2322">
+    <path d="M459 261 476 261 453 309 429 313ZM481 255 494 255 510 290 499 292Z" opacity=".26"/>
+    <path d="M463 259 462 262H468L470 250 474 260H478L475 254 474 237H464Z"/>
+    <path d="M469 221Q475 221 473 229L477 232 482 245 477 247 475 241 476 254 469 256 459 254 463 235Q463 231 467 229Q462 222 469 221Z"/>
+    <path d="M463 225Q466 216 474 222L475 225ZM464 231Q471 235 468 254L458 255Z" fill="#8a4024"/>
+    <path d="M488 229Q493 229 492 237L496 253 491 254 492 257H490L488 254 486 258H483L485 254 481 253 484 237Q483 229 488 229Z"/>
+    <path d="M480 258V238" stroke="#63301d" stroke-width="1.5"/>
+    <path d="M485 232Q487 227 490 231L492 252 485 251Z" fill="#864326"/>
+  </g>
+  <use href="#jar" transform="translate(253 370)"/><use href="#jar" transform="translate(204 386) scale(.68)"/>
+  <use href="#jar" transform="translate(730 379) scale(-1.25 1.25)"/>
+  <style>
+    .scene{display:none}.scene:target{display:inline}
+  </style>
+  <g id="history" class="scene">
+    <use href="#shelf" transform="translate(127 242) skewY(-6)"/>
+    <use href="#shelf" transform="translate(830 248) scale(-1 1) skewY(-6)"/>
+    <use href="#shelf" transform="translate(828 145) scale(-1 1) skewY(-6)"/>
+  </g>
+  <g id="observe" class="scene">
+    <path d="M0 0H960V400H0Z" fill="#072c52" opacity=".34"/>
+    <use href="#lantern" transform="translate(480 107) scale(.71)"/>
+    <use href="#lantern" transform="translate(429 158) scale(.31)"/>
+    <use href="#lantern" transform="translate(531 158) scale(.31)"/>
+  </g>
+  <g id="settings" class="scene">
+    <use href="#door" transform="translate(481 353) scale(1.01 1.12)"/>
+    <use href="#lantern" transform="translate(399 211) scale(.52)"/>
+    <use href="#lantern" transform="translate(563 211) scale(.52)"/>
+  </g>
+  <g id="routing" class="scene">
+    <path d="M374 400 471 263H489L586 400Z" fill="#7e2624" stroke="#e3a451" stroke-width="4"/>
+    <path d="M390 400 473 265H487L570 400M396 400 474 267H486L564 400" fill="none" stroke="#f7cb73" stroke-width="2"/>
+    <use href="#flower" transform="translate(480 363) scale(2.3 .96)"/>
+    <use href="#flower" transform="translate(480 311) scale(1.1 .47)"/>
+    <use href="#flower" transform="translate(480 284) scale(.54 .23)"/>
+  </g>
+</svg>

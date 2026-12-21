@@ -2,6 +2,12 @@
 
 function routeIcon(key){
   const paths={
+    settings:"M3 6h4m4 0h10M3 18h10m4 0h4M9 3v6m6 6v6M3 12h12m4 0h2M17 9v6",
+    history:"M5 4h14v16H5zM3 8h4m-4 8h4m3-8h6m-6 4h6m-6 4h4",
+    lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+    cert:"M12 16a7 7 0 1 0 0-14 7 7 0 1 0 0 14M8 15l-1 7 5-3 5 3-1-7M9 9l2 2 4-4",
+    backup:"M4 8h16v13H4zM3 3h18v5H3zm6 10h6",
+    update:"M4 10a8 8 0 1 1 1 7M4 4v6h6m2 6V8m-3 3 3-3 3 3",
     rules:"M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
     paths:"M3 5h5c5 0 3 14 8 14h5m-4-4 4 4-4 4M3 19h4c2 0 3-2 4-4m2-6c1-2 2-4 4-4h4m-4-4 4 4-4 4",
     layers:"m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5",
@@ -44,7 +50,7 @@ function serviceRoutes(){
           l.last_response?h("small",{},i18n("آخرین پاسخ: ","Last response: ")+routeName(l.last_response_exit)+" · "+stamp(l.last_response)):null),
         h("div",{class:"path-brand"},x?gatewayLogo(x.kind):null,h("div",{},h("bdi",{},x?.name||i18n("بدون مسیر","No route")),
           l.state==="ok"?measuredIP(l.exit):h("small",{},stateWord(sv.id,l.state)||i18n("نامشخص","Unknown")))),
-        h("div",{class:"stack"},netButton(i18n("تنظیم اولویت","Set priority"),()=>openPriority(sv)),test,result,
+        h("div",{class:"path-actions"},netButton(i18n("تنظیم اولویت","Set priority"),()=>openPriority(sv)),test,result,
           x&&liveExit(x.id).last_success?h("small",{},i18n("آخرین آزمون موفق: ","Last successful check: ")+stamp(liveExit(x.id).last_success)):null));
     }):netNote(i18n("سرویسی روشن نیست.","No services enabled.")));
   }

@@ -54,7 +54,14 @@ Replace `PORT` with the proxy port. It listens locally by default. For remote ac
 - **Advanced rules:** filter by domain, regex, IP, CIDR, port range, TCP, UDP or BitTorrent handshake. Import and export JSON, inspect per-rule traffic and configure DNS, GeoIP and GeoSite.
 - **Xray / 3x-ui:** back up Xray, add the generated outbound without replacing the default, and put the domain rule after API and protection rules but before general rules. Check HTTP/TLS sniffing if the inbound receives only IPs. Validate and restart Xray. Generated JSON may contain credentials.
 
-### What's new in 1.1.3
+### Version 1.2.0
+
+- **Lanes:** assign an inbound port, access policy and quota per lane. Select the port card under Routing. Gaming only blocks destinations outside the allowlist. Iranian routes require a verified Iranian exit.
+- **Settings → Telegram:** choose the language for alerts and buttons. Enter a user’s numeric ID and role, select **Pair bot**, then **Copy command**. The account owner must send the command in the bot’s private chat within two minutes. Pair again after restarting.
+- **Telegram backups:** pair the private notification recipient as an administrator. Store the separate passphrase outside Telegram. Set the interval to 1–720 hours or zero to disable. Delivery is off by default and survives restarts once enabled. Changing the panel password or username disables the schedule.
+- **Security:** change your panel password after upgrading to switch to PBKDF2-SHA256. Existing credentials remain valid until changed. Logout revokes the current server session. Restarting the service requires a new login. Rerun the installer to apply the new systemd restrictions.
+
+### Routes and tunnels
 
 - Automatic and priority routes close a tunnel after eight seconds without an initial reply following the last write. Reconnect from the client. DARVAZEH never replays relayed data. See **Routing → Service routes** for the last response and exit.
 - Choose **Add exit → Manual → WireGuard** and import a personal single-peer `.conf`. For Proton, choose a server and download the file in your [official account](https://account.protonvpn.com/downloads). Scripts are rejected. Protect the private key and JSON backups. To restrict a service to a tunnel, put only that exit in its priority list.
@@ -83,9 +90,9 @@ Back up `/etc/darvazeh` securely before upgrading. Use Settings → Updates or r
 Install Git, `build-essential` and a current stable Rust toolchain with Cargo.
 
 ```bash
-git clone --depth 1 --branch v1.1.3 https://github.com/ronhayes/DARVAZEH.git &&
+git clone --depth 1 --branch v1.2.0 https://github.com/ronhayes/DARVAZEH.git &&
 cd DARVAZEH &&
-DARVAZEH_VERSION=v1.1.3 cargo build --release --locked &&
+DARVAZEH_VERSION=v1.2.0 cargo build --release --locked &&
 sudo bash install.sh --binary ./target/release/darvazeh
 ```
 

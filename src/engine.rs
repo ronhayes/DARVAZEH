@@ -16,6 +16,20 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExitState {
+    #[serde(skip)]
+    iran_verified:Option<Instant>,
+    #[serde(skip)]
+    probe_variation:i64,
+    #[serde(skip)]
+    probe_failure:f64,
+    #[serde(default)]
+    failures: HashMap<String, i64>,
+    #[serde(skip)]
+    recovery_attempts: u32,
+    #[serde(skip)]
+    retry: Option<Instant>,
+    #[serde(skip)]
+    healthy_since: HashMap<String, (Instant,u32)>,
     #[serde(default)]
     pub last_success: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
@@ -84,6 +98,8 @@ struct Saved {
 }
 
 pub struct Engine {
+    pub bot:crate::telegram::Pairing,
+    pub ledger:Arc<crate::controls::Ledger>,
     pub monitor: Arc<crate::observe::Monitor>,
     store: Arc<Store>,
     dir: std::path::PathBuf,
@@ -137,10 +153,13 @@ struct MeterCounter {
 
 
 
+
 impl Engine {
     pub fn new(store: Arc<Store>, dir: &str) -> Arc<Self> {
         let probes = check::load_probes(&std::path::Path::new(dir).join("probes.json"));
         let e = Arc::new(Engine {
+            bot:Default::default(),
+            ledger:Arc::new(crate::controls::Ledger::new(dir,&store.get().controls)),
             monitor: crate::observe::Monitor::new(dir),
             store,
             dir: std::path::PathBuf::from(dir),
@@ -168,7 +187,103 @@ impl Engine {
 
     pub async fn run(self: Arc<Self>) {
         self.reload().await;
-        tokio::join!(self.periodic_checks(), self.retry_hola());
+        tokio::join!(self.periodic_checks(), self.retry_hola(), self.maintain_routes(),self.persist_usage(),
+            self.ledger.notifications(&self.store));
+    }
+
+    fn ready_alternate(&self,st:&Inner,cfg:&Config,s:&Service,current:&str)->Option<String>{
+        if !s.pin.is_empty() {return None}
+        let ready=|id:&str| id!=current && !self.ledger.blocked(id) && cfg.exit(id).is_some_and(|x|x.enabled)
+            && st.dialers.get(id).is_some_and(|d|!d.stopped()) && st.exits.get(id).is_some_and(|e|
+                e.up && e.results.get(&s.id).is_some_and(|r|r.state==check::OK));
+        if s.priority.is_empty(){
+            cfg.exits.iter().find(|x|ready(&x.id)).map(|x|x.id.clone())
+        }else{
+            s.priority.iter().find(|x|ready(x)).cloned()
+        }
+    }
+
+    fn fast_path(&self,cfg:&Config,id:&str,current:&str)->bool{
+        if !cfg.controls.fast {return false}
+        let Some(s)=cfg.service(id) else{return false};
+        let st=self.inner.lock().unwrap();
+        self.ready_alternate(&st,cfg,s,current).is_some_and(|other|{
+            let r=&st.exits[&other].results[id];
+            (0..90).contains(&(chrono::Utc::now()-r.at).num_seconds()) && r.ms<1500
+        })
+    }
+
+    async fn persist_usage(&self){
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let ledger=self.ledger.clone();
+            let _=tokio::task::spawn_blocking(move||ledger.flush()).await;
+        }
+    }
+
+    async fn maintain_routes(self:&Arc<Self>){
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let cfg=self.store.get();
+            if !cfg.controls.limits.is_empty(){self.choose(&cfg,false);}
+            if cfg.controls.recovery {
+                for x in cfg.exits.iter().filter(|x|x.enabled && matches!(x.kind.as_str(),config::WG|config::PROTON)){
+                    let due=self.inner.lock().unwrap().exits.get(&x.id).is_some_and(|e|
+                        !e.checking && e.retry.is_some_and(|t|t<=Instant::now()));
+                    if due {
+                        if self.dialer(&x.id).is_none_or(|d|d.stopped()){self.reload().await;}
+                        if self.store.get().exit(&x.id)!=Some(x){continue}
+                        self.check_exit(&cfg,x).await;
+                        self.choose(&self.store.get(),false);
+                    }
+                }
+            }
+            if cfg.controls.standby {self.standby_checks(&cfg).await;}
+        }
+    }
+
+    async fn standby_checks(&self,cfg:&Config){
+            // Only use existing sessions. Bound work even with large service lists.
+            let mut jobs=Vec::new();
+            {
+                let st=self.inner.lock().unwrap();
+                if st.running {return}
+                for s in cfg.services.iter().filter(|s|s.enabled) {
+                    let Some(cur)=st.services.get(&s.id) else{continue};
+                    let Some(id)=self.ready_alternate(&st,cfg,s,&cur.exit) else{continue};
+                    let e=&st.exits[&id];
+                    let at=e.results[&s.id].at;
+                    if !e.checking && (chrono::Utc::now()-at).num_seconds()>=45 {
+                        jobs.push((at,st.dialers[&id].clone(),id,s));
+                    }
+                }
+            }
+            jobs.sort_by_key(|job|job.0);
+            let mut completed=HashMap::<(String,Vec<u8>),CheckResult>::new();
+            for (at,d,id,s) in jobs {
+                let probes=self.probes_for(s);
+                let Ok(key)=serde_json::to_vec(&probes) else {continue};
+                let key=(id.clone(),key);
+                let result=if let Some(r)=completed.get(&key){r.clone()}else{
+                if completed.len()>=3 {continue}
+                let protected=Protected(d.clone());
+                let result=tokio::time::timeout(Duration::from_secs(4),
+                    check::service_with_limit(&protected,&probes,64<<10)).await.unwrap_or_else(|_|CheckResult{
+                        state:check::ERROR.into(),at:chrono::Utc::now(),detail:"standby timeout".into(),..Default::default()
+                    });
+                completed.insert(key,result.clone());
+                result
+                };
+                let mut st=self.inner.lock().unwrap();
+                if !st.dialers.get(&id).is_some_and(|current|Arc::ptr_eq(current,&d)) {continue}
+                if let Some(e)=st.exits.get_mut(&id) {
+                    if !e.checking && e.results.get(&s.id).is_some_and(|r|r.at==at) {
+                        e.sample(&s.id,result.state==check::OK);
+                        e.results.insert(s.id.clone(),result);
+                    }
+                }
+            }
+            self.choose(&self.store.get(),false);
     }
 
     async fn retry_hola(self: &Arc<Self>) {
@@ -203,7 +318,7 @@ impl Engine {
             .get()
             .network
             .profile_for(id)
-            .is_ok_and(|p| p.rules.iter().any(|r| r.torrent && !r.disabled))
+            .is_ok_and(|p| p.lane=="gaming" || p.rules.iter().any(|r| r.torrent && !r.disabled))
     }
 
     pub fn close(&self) {
@@ -259,7 +374,7 @@ impl Engine {
         }
     }
 
-    fn event(&self, kind: &str, text: String) {
+    pub(crate) fn event(&self, kind: &str, text: String) {
         eprintln!("{}: {}", kind, text);
         let mut st = self.inner.lock().unwrap();
         st.events.push(Event {
@@ -305,6 +420,7 @@ impl Engine {
     pub async fn reload(self: &Arc<Self>) {
         let _lock = self.reload_lock.lock().await;
         let cfg = self.store.get();
+        self.ledger.configure(&cfg.controls);
         let mut to_start: Vec<(Exit, String)> = Vec::new();
         let mut to_close: Vec<Arc<dyn Dialer>> = Vec::new();
         {
@@ -400,6 +516,7 @@ impl Engine {
                 match exit::new(&x, &opts).await {
                     Ok(d) => {
                         let mut st = self.inner.lock().unwrap();
+                        if let Some(es)=st.exits.get_mut(&x.id){es.iran_verified=None;}
                         st.dialers.insert(x.id.clone(), d);
                         st.built.insert(x.id.clone(), sig);
                     }
@@ -408,6 +525,7 @@ impl Engine {
                         if let Some(es) = st.exits.get_mut(&x.id) {
                             es.err = err;
                             es.up = false;
+                            if matches!(x.kind.as_str(),config::WG|config::PROTON){es.schedule_retry();}
                         }
                     }
                 }
@@ -443,6 +561,7 @@ impl Engine {
                 Some(d) => {
                     st.dialers.insert(x.id.clone(), d);
                     if let Some(es) = st.exits.get_mut(&x.id) {
+                        es.iran_verified=None;
                         es.err.clear();
                     }
                 }
@@ -586,61 +705,110 @@ impl Engine {
         }
     }
 
+    async fn check_services(&self, cfg: &Config, x: &Exit, dial: Arc<dyn Dialer>) -> HashMap<String, CheckResult> {
+        let protected = Protected(dial);
+        futures::future::join_all(
+            cfg.services.iter()
+                .filter(|s| s.enabled && (s.priority.is_empty() || s.priority.contains(&x.id)))
+                .map(|s| async {
+                    (s.id.clone(), check::service(&protected, &self.probes_for(s)).await)
+                }),
+        ).await.into_iter().collect()
+    }
+
+    async fn check_peer(&self, cfg:&Config, x:&Exit, dial:Arc<dyn Dialer>)
+        -> (Result<Trace,String>,HashMap<String,CheckResult>)
+    {
+        let checks = async {
+            tokio::join!(
+                check::trace_exit(dial.as_ref(), Duration::from_secs(12)),
+                self.check_services(cfg, x, dial.clone())
+            )
+        };
+        tokio::pin!(checks);
+        // A cold, silent peer cannot answer any service probe. Allow the
+        // handshake retry, without waiting for every URL's DNS timeout.
+        if cfg.controls.recovery && dial.last_handshake().is_none() {
+            match tokio::time::timeout(Duration::from_secs(6), &mut checks).await {
+                Ok(done) => return done,
+                Err(_) if dial.last_handshake().is_none() =>
+                    return (Err("پاسخی به برقراری تونل WireGuard نرسید".into()),HashMap::new()),
+                Err(_) => {}
+            }
+        }
+        checks.await
+    }
+
     async fn check_exit(&self, cfg: &Config, x: &Exit) {
-        let mut dial = {
+        let (mut dial,attempt) = {
             let mut st = self.inner.lock().unwrap();
             let Some(dial) = st.dialers.get(&x.id).cloned() else { return };
             let Some(es) = st.exits.get_mut(&x.id) else { return };
             if es.checking { return; }
             es.checking = true;
-            dial
+            (dial,es.recovery_attempts)
         };
         let started = chrono::Utc::now();
-        let mut probe = check::trace_exit(dial.as_ref(), Duration::from_secs(12)).await;
+        let wireguard = matches!(x.kind.as_str(), config::WG | config::PROTON);
+        // A single unreachable IP-reporting site is not evidence that a
+        // working peer needs another session using the same private key.
+        let (mut probe, mut results) = if wireguard {
+            self.check_peer(cfg,x,dial.clone()).await
+        } else {
+            (check::trace_exit(dial.as_ref(),Duration::from_secs(12)).await, HashMap::new())
+        };
+        let service_ok = results.values().any(|r| r.state == check::OK);
+        // A second session with this key moves the peer's return address.
+        // Authenticated payload during the check proves the session works
+        // even when the trace site itself is unreachable.
+        let responding=wireguard && dial.tunnel_responded_since(started.timestamp_millis());
         // A connected UDP socket keeps the old address even when the peer's
         // hostname changes. Probe one fresh session before publishing a swap.
-        if probe.is_err() && matches!(x.kind.as_str(), config::WG | config::PROTON)
+        if probe.is_err() && wireguard && !service_ok && !responding
             && self.dialer(&x.id).is_some_and(|current| Arc::ptr_eq(&current, &dial))
         {
-            if let Ok(candidate) = warp::start_conf(&x.key).await {
-                if let Ok(trace) = check::trace_exit(candidate.as_ref(), Duration::from_secs(12)).await {
-                    let mut st = self.inner.lock().unwrap();
-                    if !st.dialers.get(&x.id).is_some_and(|current| Arc::ptr_eq(current, &dial)) {
-                        return;
+            let (index,failed)=if cfg.controls.recovery{(attempt,dial.peer_endpoint())}else{(0,None)};
+            if let Ok(candidate) = warp::start_conf_attempt(&x.key,index,failed).await {
+                let (trace,candidate_results)=if cfg.controls.recovery {
+                    self.check_peer(cfg,x,candidate.clone()).await
+                } else {
+                    let trace=check::trace_exit(candidate.as_ref(), Duration::from_secs(12)).await;
+                    let results=if trace.is_ok(){self.check_services(cfg,x,candidate.clone()).await}else{HashMap::new()};
+                    (trace,results)
+                };
+                if trace.is_ok() || candidate_results.values().any(|r|r.state==check::OK) {
+                    {
+                        let mut st = self.inner.lock().unwrap();
+                        if !st.dialers.get(&x.id).is_some_and(|current| Arc::ptr_eq(current, &dial)) {
+                            return;
+                        }
+                        if let Some(es)=st.exits.get_mut(&x.id){es.iran_verified=None;}
+                        st.dialers.insert(x.id.clone(), candidate.clone());
                     }
-                    st.dialers.insert(x.id.clone(), candidate.clone());
                     dial = candidate;
-                    probe = Ok(trace);
+                    probe = trace;
+                    results=candidate_results;
                 }
             }
         }
         let (trace, up, err) = match probe {
             Ok(t) => (t, true, String::new()),
+            Err(_) if responding || results.values().any(|r|r.state==check::OK) => (Trace::default(), true, String::new()),
             Err(e) => (Trace::default(), false, friendly(&x.kind, &e)),
         };
-        let mut results = HashMap::new();
-        if up {
-            let protected = Protected(dial.clone());
-            results = futures::future::join_all(
-                cfg.services
-                    .iter()
-                    .filter(|s| s.enabled && (s.priority.is_empty() || s.priority.contains(&x.id)))
-                    .map(|s| async {
-                        (
-                            s.id.clone(),
-                            check::service(&protected, &self.probes_for(s)).await,
-                        )
-                    }),
-            )
-            .await
-            .into_iter()
-            .collect();
+        if up && !wireguard {
+            results = self.check_services(cfg, x, dial.clone()).await;
         }
         let mut st = self.inner.lock().unwrap();
         if !st.dialers.get(&x.id).is_some_and(|d| Arc::ptr_eq(d, &dial)) {
             return;
         }
         if let Some(es) = st.exits.get_mut(&x.id) {
+            // Gateway probes, not game packets. Keep bounded rolling estimates.
+            es.probe_failure=0.8*es.probe_failure+if up && trace.ms>0{0.0}else{0.2};
+            if up && trace.ms>0 && es.trace.ms>0{
+                es.probe_variation=(3*es.probe_variation+(trace.ms-es.trace.ms).abs())/4;
+            }
             if up {
                 es.last_success = Some(chrono::Utc::now());
                 for (id,previous) in &es.results {
@@ -648,24 +816,59 @@ impl Engine {
                         results.insert(id.clone(),previous.clone());
                     }
                 }
-                self.monitor.record_ip(&x.id, &trace);
+                if !trace.ip.is_empty() {
+                    if cfg.controls.telegram && !es.trace.ip.is_empty() && trace.ip!=es.trace.ip {
+                        let _=self.ledger.alerts.try_send(format!("DARVAZEH: {} IP changed",x.id));
+                    }
+                    self.monitor.record_ip(&x.id, &trace);
+                }
                 es.trace = trace;
             }
             es.reliability.retain(|id,_| cfg.service(id).is_some());
             for service in cfg.services.iter().filter(|s| s.enabled && (s.priority.is_empty() || s.priority.contains(&x.id))) {
                 let success = results.get(&service.id).is_some_and(|r| r.state == check::OK);
-                let value = es.reliability.entry(service.id.clone()).or_insert(1.0);
-                *value = 0.8 * *value + if success { 0.2 } else { 0.0 };
+                es.sample(&service.id,success);
+            }
+            if wireguard {
+                if up {
+                    es.retry=None;
+                    es.recovery_attempts=0;
+                } else {
+                    es.schedule_retry();
+                }
+            }
+            // Close only relays on a confirmed dead exit. A single slow
+            // application or failed probe must not evict healthy streams.
+            let lost=wireguard && es.up && !up;
+            es.iran_verified=(up && es.trace.country=="IR" && !es.trace.ip.is_empty()).then(Instant::now);
+            if cfg.controls.telegram && (es.up!=up || es.checked_at.is_none()) {
+                let status=if up{"آنلاین"}else if wireguard{"قطع تونل"}else{"قطع"};
+                let _=self.ledger.alerts.try_send(format!("DARVAZEH: {} · {status}",x.id));
             }
             es.up = up;
             es.err = err;
             es.results = results;
             es.checked_at = Some(chrono::Utc::now());
             es.checking = false;
+            if lost {
+                drop(st);
+                self.monitor.close_failed(&x.id,|host|matching_service(cfg,host)
+                    .is_some_and(|s|s.pin.is_empty() && (s.priority.is_empty() || s.priority.contains(&x.id))));
+            }
         }
     }
 
     fn probes_for(&self, s: &Service) -> Vec<Probe> {
+        let cfg=self.store.get();
+        if let Some(rule)=cfg.controls.rules.get(&s.id).filter(|r|!r.path.is_empty()||!r.expected.is_empty()){
+            let mut probes=check::generic(&s.domains);
+            if let Some(p)=probes.first_mut(){
+                if !rule.path.is_empty(){p.url.pop();p.url.push_str(&rule.path);}
+                p.follow=false;
+                p.expected.clone_from(&rule.expected);
+            }
+            return probes;
+        }
         if let Some(p) = self.probes.get(&s.id) {
             return p.clone();
         }
@@ -708,7 +911,7 @@ impl Engine {
                 cur.reason = "ثابت روی این خروجی".into();
                 cur.state = exits
                     .get(&s.pin)
-                    .filter(|es| es.up)
+                    .filter(|es| es.up && !self.ledger.blocked(&s.pin))
                     .and_then(|es| es.results.get(&s.id))
                     .map(|r| r.state.clone())
                     .unwrap_or_else(|| "down".into());
@@ -719,7 +922,7 @@ impl Engine {
                 .map(|e| e.trace.country.clone())
                 .unwrap_or_default();
             let works = |id: &str| -> bool {
-                cfg.exit(id).is_some_and(|x| x.enabled)
+                !self.ledger.blocked(id) && cfg.exit(id).is_some_and(|x| x.enabled)
                     && dialers.contains_key(id)
                     && exits
                         .get(id)
@@ -733,11 +936,17 @@ impl Engine {
                         .unwrap_or(false)
             };
             if !s.priority.is_empty() {
-                let selected = s
+                let mut selected = s
                     .priority
                     .iter()
                     .enumerate()
                     .find(|(_, id)| dialers.contains_key(*id) && works(id));
+                if cfg.controls.stable && !quiet && works(&cur.exit)
+                    && selected.is_some_and(|(_,id)|!exits[id].stable(&s.id)) {
+                    if let Some(old)=s.priority.iter().enumerate().find(|(_,x)|**x==cur.exit){
+                        selected=Some(old);
+                    }
+                }
                 let next = selected.map(|(_, id)| id.as_str()).unwrap_or("");
                 if cur.exit != next {
                     cur.since = Some(chrono::Utc::now());
@@ -794,7 +1003,8 @@ impl Engine {
                 if !pick.is_empty() && works(&cur.exit) && dialers.contains_key(&cur.exit) {
                     let (country,cost) = rank(&cur.exit);
                     let (next_country,next_cost) = rank(&pick);
-                    if country == next_country && next_cost as f64 >= cost as f64 * 0.8 {
+                    if (country == next_country && next_cost as f64 >= cost as f64 * 0.8)
+                        || (cfg.controls.stable && !quiet && !exits[&pick].stable(&s.id)) {
                         pick.clone_from(&cur.exit);
                     }
                 }
@@ -853,6 +1063,34 @@ impl Engine {
         st.routes.retain(|id, _| cfg.service(id).is_some_and(|s| s.enabled));
         for s in cfg.services.iter().filter(|s| s.enabled) {
             let selected = st.services[&s.id].exit.clone();
+            if !quiet {
+                if cfg.controls.telegram {
+                    if let Some(prev)=st.routes.get(&s.id).filter(|r|r.selected!=selected){
+                        let status=if selected.is_empty(){"همهٔ مسیرها قطع‌اند"}else{&selected};
+                        let _=self.ledger.alerts.try_send(format!("DARVAZEH: {} · {} → {status}",s.id,prev.selected));
+                    }
+                }
+                for x in cfg.exits.iter().filter(|x|x.enabled){
+                    let Some(es)=st.exits.get(&x.id) else {continue};
+                    let result=es.results.get(&s.id);
+                    let capped=self.ledger.blocked(&x.id);
+                    if !capped && es.up && result.is_some_and(|r|r.state==check::OK){
+                        self.ledger.recover(&s.id,&x.id,cfg.controls.telegram);
+                    } else if st.routes.get(&s.id).is_some_and(|r|r.selected==x.id)
+                        && (capped || es.checked_at.is_some() || result.is_some()) {
+                        let reason=if capped{"quota"}else if !es.up{"offline"}else{
+                            match result.map(|r|r.detail.as_str()){
+                                Some("WireGuard DNS unavailable")=>"dns",
+                                Some("WireGuard handshake pending")=>"handshake",
+                                Some("پاسخ اولیه دریافت نشد")=>"timeout",
+                                Some("اتصال برقرار نشد")=>"connect",
+                                _=>"probe",
+                            }
+                        };
+                        self.ledger.incident(&s.id,&x.id,if selected==x.id{""}else{&selected},reason,cfg.controls.telegram);
+                    }
+                }
+            }
             let route = st.routes.entry(s.id.clone()).or_insert_with(|| RouteWatch {
                 pin: s.pin.clone(),
                 priority: s.priority.clone(),
@@ -1025,6 +1263,10 @@ enum WarpIssue {
 }
 
 impl ExitState {
+    fn schedule_retry(&mut self){
+        self.retry=Some(Instant::now()+Duration::from_secs(10<<self.recovery_attempts.min(5)));
+        self.recovery_attempts=self.recovery_attempts.saturating_add(1);
+    }
     fn warp_issue(&self, cfg: &Config, x: &Exit) -> Option<WarpIssue> {
         if !x.enabled || x.kind != config::WARP || x.account.is_none()
             || self.checking || self.checked_at.is_none() {
@@ -1077,6 +1319,11 @@ fn friendly(kind: &str, err: &str) -> String {
 }
 
 pub struct Meter {
+    read_timer:Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    write_timer:Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    lane:Option<Arc<Mutex<crate::controls::Usage>>>,
+    usage:Arc<Mutex<crate::controls::Usage>>,
+    datagram:bool,
     inner: BoxStream,
     counter: Option<Arc<MeterCounter>>,
     ticket: crate::observe::Ticket,
@@ -1086,6 +1333,9 @@ pub struct Meter {
 // Only watch the first response to actual client data. Never replay bytes
 // after relay begins: the peer may already have processed the request.
 struct FirstResponse {
+    fast: bool,
+    writes: u8,
+    sent: usize,
     engine: std::sync::Weak<Engine>,
     service: String,
     exit: String,
@@ -1109,12 +1359,29 @@ pub struct Speed {
 }
 
 impl ExitState {
+    fn sample(&mut self,id:&str,ok:bool){
+        let value=self.reliability.entry(id.into()).or_insert(1.);
+        *value=0.8 * *value + if ok {0.2} else {0.};
+        if ok {
+            let sample=self.healthy_since.entry(id.into()).or_insert((Instant::now(),0));
+            sample.1=sample.1.saturating_add(1);
+        } else {
+            self.healthy_since.remove(id);
+            self.failures.insert(id.into(),chrono::Utc::now().timestamp());
+        }
+    }
+    fn stable(&self,id:&str)->bool{
+        self.healthy_since.get(id).is_some_and(|(at,n)|*n>=2 && at.elapsed()>=Duration::from_secs(30))
+    }
     fn cost(&self, service: &str) -> u64 {
-        let reliability = self.reliability.get(service).copied().unwrap_or(1.0);
+        let reliability = self.reliability.get(service).copied().unwrap_or(0.9);
         let speed = self.speed.as_ref().filter(|s| chrono::Utc::now().timestamp()-s.at < 86400);
         let throughput = speed.map(|s| (s.download * 0.8 + s.upload * 0.2).clamp(1.,100.)).unwrap_or(10.);
-        let latency = self.results[service].ms.max(1) as f64 + self.trace.ms.max(0) as f64;
-        (latency + 2500. * (1.-reliability) + 1000./throughput) as u64
+        let latency = if self.results[service].ms>0 {self.results[service].ms} else {500} as f64
+            + self.trace.ms.max(0) as f64;
+        let recent=self.failures.get(service).map_or(0,|t|
+            600-(chrono::Utc::now().timestamp().saturating_sub(*t)).clamp(0,600));
+        (latency + 2500. * (1.-reliability) + 1000./throughput) as u64 + recent as u64
     }
 }
 struct Protected(Arc<dyn Dialer>);
@@ -1157,7 +1424,29 @@ impl AsyncRead for Meter {
         self.ticket.check(cx)?;
         let before = buf.filled().len();
         let capacity = buf.remaining();
-        let p = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let p = {
+            let this=&mut *self;
+            let mut quota=this.usage.lock().unwrap();
+            let mut lane=this.lane.as_ref().map(|v|v.lock().unwrap());
+            let left=quota.left().min(lane.as_mut().map_or(usize::MAX,|l|l.left()));
+            if left==0 {return std::task::Poll::Ready(Err(io::Error::other("traffic limit")))}
+            let window=if let Some(l)=lane.as_mut(){std::task::ready!(l.pace(cx,&mut this.read_timer))}else{usize::MAX};
+            let left=if this.datagram{left}else{left.min(window)};
+            let poll=if left>=capacity || this.datagram {
+                std::pin::Pin::new(&mut this.inner).poll_read(cx,buf)
+            } else {
+                let mut part=ReadBuf::new(buf.initialize_unfilled_to(left));
+                let poll=std::pin::Pin::new(&mut this.inner).poll_read(cx,&mut part);
+                let n=part.filled().len();
+                buf.advance(n);
+                poll
+            };
+            let n=buf.filled().len()-before;
+            if let Some(l)=lane.as_mut(){l.charge(n.min(left))}
+            if n>left {quota.charge(left);return std::task::Poll::Ready(Err(io::Error::other("traffic limit")))}
+            quota.charge(n);
+            poll
+        };
         if let Some(mut watch) = self.watch.take() {
             match &p {
                 std::task::Poll::Pending => {
@@ -1201,14 +1490,41 @@ impl AsyncWrite for Meter {
         buf: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
         self.ticket.check(cx)?;
-        let p = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        let p = {
+            let this=&mut *self;
+            let mut quota=this.usage.lock().unwrap();
+            let mut lane=this.lane.as_ref().map(|v|v.lock().unwrap());
+            let left=quota.left().min(lane.as_mut().map_or(usize::MAX,|l|l.left()));
+            if left==0 || (this.datagram && buf.len()>left){
+                return std::task::Poll::Ready(Err(io::Error::other("traffic limit")))
+            }
+            let window=if let Some(l)=lane.as_mut(){std::task::ready!(l.pace(cx,&mut this.write_timer))}else{usize::MAX};
+            let left=if this.datagram{left}else{left.min(window)};
+            let poll=std::pin::Pin::new(&mut this.inner).poll_write(cx,&buf[..buf.len().min(left)]);
+            if let std::task::Poll::Ready(Ok(n))=poll {
+                quota.charge(n);
+                if let Some(l)=lane.as_mut(){l.charge(n)}
+            }
+            poll
+        };
         if let Some(watch) = &mut self.watch {
             if matches!(&p, std::task::Poll::Ready(Ok(n)) if *n > 0) {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-                if let Some(timer) = &mut watch.deadline {
-                    timer.as_mut().reset(deadline);
-                } else {
-                    watch.deadline = Some(Box::pin(tokio::time::sleep_until(deadline)));
+                // Bound the wait from the first successful write. More client
+                // data does not prove that the upstream path is responsive.
+                if let std::task::Poll::Ready(Ok(n))=&p {watch.sent=watch.sent.saturating_add(*n);}
+                watch.writes=watch.writes.saturating_add(1);
+                if watch.sent>=16384 || (watch.writes>=3 && watch.sent>=2048) {
+                    // A sustained upload can legitimately have no response until EOF.
+                    let until=tokio::time::Instant::now()+Duration::from_secs(30);
+                    if let Some(timer)=&mut watch.deadline {
+                        timer.as_mut().reset(until);
+                    } else {
+                        watch.deadline=Some(Box::pin(tokio::time::sleep_until(until)));
+                    }
+                    cx.waker().wake_by_ref();
+                } else if watch.deadline.is_none() {
+                    let ms=if watch.fast {2500} else {8000};
+                    watch.deadline = Some(Box::pin(tokio::time::sleep(Duration::from_millis(ms))));
                     cx.waker().wake_by_ref();
                 }
             } else if matches!(p, std::task::Poll::Ready(Err(_))) {
@@ -1297,15 +1613,7 @@ impl Engine {
         let dial = self
             .dialer(exit_id)
             .ok_or_else(|| "exit not found".to_string())?;
-        let probes = if let Some(p) = self.probes.get(svc) {
-            p.clone()
-        } else {
-            let cfg = self.store.get();
-            let Some(s) = cfg.service(svc) else {
-                return Err("service not found".into());
-            };
-            check::generic(&s.domains)
-        };
+        let probes=self.probes_for(self.store.get().service(svc).ok_or("service not found")?);
         let mut answers = Vec::new();
         let protected = Protected(dial);
         for p in probes {
@@ -1314,11 +1622,46 @@ impl Engine {
         Ok(answers)
     }
 
+    pub fn udp_allowed(&self,q:&policy::Query,quic:bool)->bool{
+        let cfg=self.store.get();
+        if let Some(p)=cfg.network.extra.iter().find(|l|l.id==q.listener).map(|l|&l.profile).filter(|p|!p.lane.is_empty()){
+            return !p.paused && !p.no_udp && !(quic && p.no_quic)
+        }
+        let host=&q.host;
+        let name=host.trim_end_matches('.').to_ascii_lowercase();
+        let Some(rule)=matching_service(&cfg,&name).and_then(|s|cfg.controls.rules.get(&s.id)) else{return true};
+        if quic && !rule.quic.is_empty(){rule.quic!="block"}else{rule.udp!="block"}
+    }
+
+    pub fn controls(&self)->serde_json::Value{
+        let cfg=self.store.get();
+        let mut options=cfg.controls.clone();
+        let token_set=!options.token.is_empty();
+        options.token.clear();
+        let st=self.inner.lock().unwrap();
+        let routes:Vec<_>=cfg.services.iter().filter(|s|s.enabled).map(|s|{
+            let selected=st.services.get(&s.id).map(|v|v.exit.as_str()).unwrap_or("");
+            let standby=self.ready_alternate(&st,&cfg,s,selected);
+            let details=|id:&str|{
+                let e=st.exits.get(id)?;
+                let r=e.results.get(&s.id)?;
+                Some(serde_json::json!({"id":id,"at":r.at,"ms":r.ms,"cost":e.cost(&s.id),
+                    "reliability":e.reliability.get(&s.id),"speed":e.speed}))
+            };
+            serde_json::json!({"service":s.id,"selected":details(selected),"standby":standby.as_deref().and_then(details)})
+        }).collect();
+        let peers:Vec<_>=cfg.exits.iter().filter(|x|x.enabled && matches!(x.kind.as_str(),config::WG|config::PROTON|config::WARP))
+            .map(|x|serde_json::json!({"id":x.id,"handshake":st.dialers.get(&x.id).and_then(|d|d.last_handshake())})).collect();
+        drop(st);
+        serde_json::json!({"controls":options,"token_set":token_set,"routes":routes,"peers":peers,"history":self.ledger.report()})
+    }
+
     pub fn route_change(&self, q: &policy::Query) -> impl std::future::Future<Output = ()> + 'static {
         let host = if q.hint.is_empty() { &q.host } else { &q.hint };
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let cfg = self.store.get();
-        let rx = matching_service(&cfg, &host).and_then(|s| {
+        let independent=cfg.network.extra.iter().any(|l|l.id==q.listener && !l.profile.lane.is_empty());
+        let rx = matching_service(&cfg, &host).filter(|_|!independent).and_then(|s| {
             self.inner.lock().unwrap().routes.get(&s.id).map(|r| r.changed.subscribe())
         });
         async move {
@@ -1368,11 +1711,11 @@ impl Engine {
             let s = matching_service(&cfg, host)?;
             if !s.priority.is_empty() {
                 let st = self.inner.lock().unwrap();
-                let target = s
+                let mut target = s
                     .priority
                     .iter()
                     .find(|id| {
-                        cfg.exit(id).is_some_and(|x| x.enabled)
+                        !self.ledger.blocked(id) && cfg.exit(id).is_some_and(|x| x.enabled)
                             && st.dialers.contains_key(*id)
                             && st.exits.get(*id).is_some_and(|e| {
                                 e.up && e.results.get(&s.id).is_some_and(|r| r.state == check::OK)
@@ -1380,6 +1723,15 @@ impl Engine {
                     })
                     .cloned()
                     .unwrap_or_else(|| "block".into());
+                if cfg.controls.stable {
+                    if let Some(cur)=st.services.get(&s.id) {
+                        if !self.ledger.blocked(&cur.exit) && s.priority.contains(&cur.exit) && cfg.exit(&cur.exit).is_some_and(|x|x.enabled)
+                            && st.dialers.contains_key(&cur.exit) && st.exits.get(&cur.exit).is_some_and(|e|
+                            e.up && e.results.get(&s.id).is_some_and(|r|r.state==check::OK)){
+                            target.clone_from(&cur.exit);
+                        }
+                    }
+                }
                 return Some(policy::ServiceRoute::Priority(s.id.clone(), target));
             }
             if !s.pin.is_empty() {
@@ -1387,7 +1739,7 @@ impl Engine {
             }
             let st = self.inner.lock().unwrap();
             let available = |id: &str| {
-                cfg.exit(id).is_some_and(|x| x.enabled) && st.dialers.contains_key(id)
+                !self.ledger.blocked(id) && cfg.exit(id).is_some_and(|x| x.enabled) && st.dialers.contains_key(id)
                     && st.exits.get(id).is_none_or(|e| {
                         (e.up || e.checked_at.is_none())
                             && e.results.get(&s.id).is_none_or(|r| r.state == check::OK)
@@ -1409,30 +1761,80 @@ impl Engine {
             ))
         };
         let mut query = q.clone();
+        let profile=cfg.network.profile_for(&q.listener)?;
+        let mut isolated;
+        let mut network=&cfg.network;
+        if !profile.lane.is_empty(){
+            // A client-provided SNI cannot authorize a literal IP.
+            query.hint.clear();
+            isolated=policy::Config{dns:profile.lane_dns.clone(),extra:cfg.network.extra.iter().filter(|l|l.id==q.listener).cloned().collect(),..Default::default()};
+            if connecting {
+                let iran=profile.lane.starts_with("iran-");
+                let healthy=|id:&str| {
+                    if id=="direct"{return !iran}
+                    if self.ledger.blocked(id) || !cfg.exit(id).is_some_and(|x|x.enabled){return false}
+                    let st=self.inner.lock().unwrap();
+                    st.dialers.get(id).is_some_and(|d|!d.stopped()) && st.exits.get(id).is_some_and(|e|
+                        e.up && (!iran || e.iran_verified.is_some_and(|t|t.elapsed().as_secs()<((cfg.check_minutes.max(2)+2)*60) as u64)))
+                };
+                if !healthy(&profile.primary){
+                    isolated.extra[0].profile.primary=if healthy(&profile.alternate){
+                        profile.alternate.clone()
+                    }else if iran{"block".into()}else{profile.primary.clone()};
+                }else if profile.lane=="gaming" && profile.smart_game && !profile.alternate.is_empty()
+                    && healthy(&profile.alternate){
+                    let st=self.inner.lock().unwrap();
+                    let now=chrono::Utc::now();
+                    let score=|id:&str|->Option<i64>{
+                        let e=st.exits.get(id)?;
+                        let age=(now-e.checked_at?).num_seconds();
+                        if !e.up || e.trace.ms<=0 || !(0..=(cfg.check_minutes.max(2)+2)*60).contains(&age){return None}
+                        Some(e.trace.ms+e.probe_variation+(e.probe_failure*1000.0) as i64)
+                    };
+                    if let (Some(a),Some(b))=(score(&profile.primary),score(&profile.alternate)){
+                        if b+20.max(a/6)<a{isolated.extra[0].profile.primary=profile.alternate.clone();}
+                    }
+                }
+            }
+            network=&isolated;
+        }
         let mut tunnel = None;
         if q.host.parse::<std::net::IpAddr>().is_err() {
             let host = q.host.trim_end_matches('.');
             if host.len()>253 || host.split('.').any(|v|v.is_empty() || v.len()>63 || v.contains(['/', '\\','%',' ', '\r','\n','\t'])) {
                 return Err("Invalid DNS name".into());
             }
-            let mut probe = q.clone();
-            if !q.hint.is_empty() { probe.host = q.hint.clone(); }
-            let profile=cfg.network.profile_for(&q.listener)?;
+            let mut probe = query.clone();
+            if !query.hint.is_empty() { probe.host = query.hint.clone(); }
+            let profile=network.profile_for(&q.listener)?;
             let mut attempted=std::collections::HashSet::new();
             loop {
-                let initial=profile.decide(probe.clone(),Some(&service));
+                let mut initial=profile.decide(probe.clone(),Some(&service));
+                if !profile.lane.is_empty() && initial.target=="block" {
+                    if initial.stage!="lane-default" || profile.lane=="gaming"{
+                        return Ok((initial,None));
+                    }
+                    if cfg.exit(&profile.primary).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)){
+                        initial.target=profile.primary.clone();
+                    }
+                }
+                if self.ledger.blocked(&initial.target){return Err("traffic limit".into())}
                 if initial.target=="block" && initial.failover_service.is_some() {
                     return Ok((initial,None));
                 }
                 if !cfg.exit(&initial.target).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)) { break; }
                 if !attempted.insert(initial.target.clone()) {return Err("WireGuard DNS unavailable".into());}
                 let dialer = self.dialer(&initial.target).ok_or("WireGuard unavailable")?;
-                let Ok(Ok(ip)) = tokio::time::timeout(Duration::from_secs(6),dialer.tunnel_dns(host)).await else {
+                let fast=connecting && initial.failover_service.as_ref().is_some_and(|id|self.fast_path(&cfg,id,&initial.target));
+                let Ok(Ok(ip)) = tokio::time::timeout(Duration::from_millis(if fast {2800}else{6000}),dialer.tunnel_dns(host)).await else {
+                    let reason=if dialer.uses_tunnel_dns() && dialer.last_handshake().is_none(){
+                        "WireGuard handshake pending"
+                    }else{"WireGuard DNS unavailable"};
                     if let Some(id)=initial.failover_service.filter(|_|connecting) {
-                        self.failed_route(&id,&initial.target,&dialer,"WireGuard DNS unavailable");
+                        self.failed_route(&id,&initial.target,&dialer,reason);
                         continue;
                     }
-                    return Err("WireGuard DNS unavailable".into());
+                    return Err(reason.into());
                 };
                 query.host = ip.to_string();
                 if query.hint.is_empty() { query.hint = host.into(); }
@@ -1440,8 +1842,7 @@ impl Engine {
                 break;
             }
         }
-        let mut d = cfg
-            .network
+        let mut d = network
             .resolve(query, Some(&service), &|id| {
                 cfg.exit(id).map(|x| x.kind.clone()).unwrap_or_default()
             })
@@ -1449,6 +1850,9 @@ impl Engine {
         if let Some(id) = tunnel {
             if d.target != id && d.target != "block" { return Err("WireGuard route changed".into()); }
             d.dns = "WireGuard".into();
+        } else if !profile.lane.is_empty() && q.host.parse::<std::net::IpAddr>().is_err()
+            && cfg.exit(&d.target).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)){
+            return Err("WireGuard requires a domain rule for tunnel DNS".into());
         }
         let rule = if d.index > 0 {
             cfg.network
@@ -1474,13 +1878,19 @@ impl Engine {
             r.state = check::ERROR.into();
             r.detail = detail.into();
             r.at = chrono::Utc::now();
+            state.sample(service,false);
+            if dialer.uses_tunnel_dns() && state.retry.is_none(){
+                state.schedule_retry();
+            }
             if let Some(s)=st.services.get_mut(service){s.last_failure=detail.into();}
         }
         self.choose(&self.store.get(), false);
     }
 
     pub async fn connect(self: &Arc<Self>, q: &policy::Query) -> io::Result<BoxStream> {
+        if !q.listener.is_empty(){self.monitor.attempt(q)}
         let (mut decision, rule) = self.decide_with_config(q,self.store.get(),true).await.map_err(io::Error::other)?;
+        if self.ledger.blocked(&decision.target) || (!q.listener.is_empty() && self.ledger.blocked(&format!("lane:{}",q.listener))){return Err(io::Error::other("traffic limit"))}
         // Retry only before relaying any client data. Re-resolve for the next
         // exit's address family and enforce the same service on each attempt.
         let mut attempted = std::collections::HashSet::new();
@@ -1501,13 +1911,15 @@ impl Engine {
             let dialer = self
                 .dialer(&decision.target)
                 .ok_or_else(|| io::Error::other("گذرگاه در دسترس نیست"))?;
+            let fast=self.fast_path(&self.store.get(),&id,&decision.target);
             let result = tokio::time::timeout(
-                Duration::from_secs(8),
+                Duration::from_millis(if fast {2500}else{8000}),
                 dialer.dial(&q.network, &addr.to_string()),
             )
             .await;
             if let Ok(Ok(stream)) = result {
                 let watch = (q.network == "tcp").then(|| FirstResponse {
+                    fast, sent:0,writes:0,
                     engine: Arc::downgrade(self),
                     exit: decision.target.clone(),
                     service: id,
@@ -1523,6 +1935,7 @@ impl Engine {
             }
         }
         if decision.target == "block" {
+            if !q.listener.is_empty(){self.monitor.blocked(&q.listener)}
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "مسیر مسدود است",
@@ -1548,8 +1961,14 @@ impl Engine {
             }
             "direct" => Box::new(tokio::net::TcpStream::connect(addr).await?),
             id => {
-                self.dialer(id)
-                    .ok_or_else(|| io::Error::other("گذرگاه در دسترس نیست"))?
+                let dialer={
+                    let st=self.inner.lock().unwrap();
+                    if decision.stage=="lane-iran" && !st.exits.get(id).is_some_and(|e|e.up && e.iran_verified.is_some()){
+                        return Err(io::Error::other("گذرگاه ایران تأیید نشده است"))
+                    }
+                    st.dialers.get(id).cloned().ok_or_else(|| io::Error::other("گذرگاه در دسترس نیست"))?
+                };
+                dialer
                     .dial(&q.network, &addr.to_string())
                     .await?
             }
@@ -1567,6 +1986,10 @@ impl Engine {
             counter.clone()
         });
         Box::new(Meter {
+            read_timer:None,write_timer:None,
+            lane:if q.listener.is_empty(){None}else{self.ledger.slot(&format!("lane:{}",q.listener))},
+            usage:self.ledger.track(target),
+            datagram:q.network=="udp",
             watch,
             ticket: self.monitor.open(q,target),
             inner: conn,

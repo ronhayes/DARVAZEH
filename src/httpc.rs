@@ -121,7 +121,8 @@ fn find_header_end(b: &[u8]) -> Option<usize> {
     b.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
-fn decode_chunked(mut data: &[u8]) -> std::io::Result<Vec<u8>> {
+
+fn decode_chunked(mut data: &[u8],limit:usize) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let end = data
@@ -134,6 +135,11 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<Vec<u8>> {
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "bad chunk size"))?;
         data = &data[end + 2..];
         if size == 0 {
+            break;
+        }
+        let remaining=limit-out.len();
+        if remaining<=size && data.len()>=remaining {
+            out.extend_from_slice(&data[..remaining]);
             break;
         }
         if data.len() < size {
@@ -207,18 +213,31 @@ async fn read_response(
         return Ok((status, status_text, headers, Vec::new()));
     }
     if te.split(',').any(|x| x.trim() == "chunked") {
-        // Read until the terminating zero chunk.
-        while !(body.windows(5).any(|w| w == b"0\r\n\r\n") || body.ends_with(b"\r\n0\r\n\r\n")) {
+        // Stop at the requested decoded prefix, including mid-chunk.
+        let mut check_at=max_body;
+        loop {
+            if body.len()>=check_at || body.ends_with(b"0\r\n\r\n") {
+                match decode_chunked(&body,max_body) {
+                    Ok(bytes)=>return Ok((status,status_text,headers,bytes)),
+                    Err(e) if e.kind()==std::io::ErrorKind::UnexpectedEof=>{
+                        check_at=body.len().saturating_add(8192);
+                    }
+                    Err(e)=>return Err(e),
+                }
+            }
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
                 break;
             }
             body.extend_from_slice(&tmp[..n]);
+            if body[body.len().saturating_sub(n+4)..].windows(5).any(|w|w==b"0\r\n\r\n"){
+                check_at=body.len();
+            }
             if body.len() > max_body + 1024 * 1024 {
                 break;
             }
         }
-        let decoded = decode_chunked(&body)?;
+        let decoded = decode_chunked(&body,max_body)?;
         body = decoded;
     } else if let Some(len) = get("content-length").and_then(|v| v.parse::<usize>().ok()) {
         let want = len.min(max_body);

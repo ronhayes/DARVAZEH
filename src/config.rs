@@ -28,6 +28,7 @@ pub fn kinds() -> &'static [&'static str] {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub controls: Controls,
     pub network: policy::Config,
     pub panel: Panel,
     pub proxy: Proxy,
@@ -45,6 +46,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            controls: Controls::default(),
             network: policy::Config::default(),
             panel: Panel::default(),
             proxy: Proxy::default(),
@@ -58,6 +60,32 @@ impl Default for Config {
             other: String::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Controls {
+    pub fast: bool,
+    pub standby: bool,
+    pub stable: bool,
+    pub recovery: bool,
+    pub rules: HashMap<String,ServiceOptions>,
+    pub telegram:bool,
+    pub bot_admin:bool,
+    pub bot_language:String,
+    pub iran_updates:bool,
+    pub token:String,
+    pub chat:String,
+    pub limits:HashMap<String,crate::controls::Limit>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServiceOptions {
+    pub path:String,
+    pub expected:Vec<u16>,
+    pub udp:String,
+    pub quic:String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -358,16 +386,20 @@ impl Store {
                 }
             }
         }
-        let mut tmp = self.path.clone().into_os_string();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, &b).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        let tmp=self.path.with_file_name(format!(".config-{}",random_string(20)));
+        let mut opts=std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        let mut file=opts.open(&tmp).map_err(|e|e.to_string())?;
+        let result=file.write_all(&b).and_then(|_|file.sync_all())
+            .and_then(|_|std::fs::rename(&tmp,&self.path));
+        if result.is_err(){let _=std::fs::remove_file(&tmp);}
+        result.map_err(|e| e.to_string())
     }
 }
 
@@ -392,9 +424,28 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let ctl=&self.controls;
+        if !matches!(ctl.bot_language.as_str(),""|"fa"|"en"){return Err("Invalid bot language".into())}
+        if ctl.bot_admin && (!ctl.telegram || !ctl.chat.parse::<i64>().is_ok_and(|v|v>0 && v.to_string()==ctl.chat)){
+            return Err("مدیریت ربات نیاز به اعلان فعال و شناسه عددی گفت‌وگوی خصوصی دارد".into())
+        }
+        if ctl.telegram && (ctl.chat.parse::<i64>().is_err() || !crate::controls::valid_token(&ctl.token)){
+            return Err("Invalid Telegram credentials".into())
+        }
+        if ctl.rules.len()>1024 || ctl.limits.len()>512 || ctl.token.len()>128 || ctl.chat.len()>32{
+            return Err("Invalid control settings".into())
+        }
+        for rule in self.controls.rules.values(){
+            if !rule.path.is_empty() && (!rule.path.starts_with('/') || rule.path.starts_with("//")
+                || rule.path.len()>512 || !rule.path.bytes().all(|b|b.is_ascii_graphic() && !b"\\?#".contains(&b)))
+                || rule.expected.len()>16 || rule.expected.iter().any(|n|!matches!(n,200..=399|401|404|405))
+                || [&rule.udp,&rule.quic].iter().any(|mode|!matches!(mode.as_str(),""|"allow"|"block")){
+                return Err("Invalid service probe or UDP policy".into())
+            }
+        }
         let mut ids: HashMap<String, bool> = HashMap::new();
         for e in &self.exits {
-            if e.id.is_empty() || ids.contains_key(&e.id) {
+            if e.id.is_empty() || e.id.starts_with("lane:") || ids.contains_key(&e.id) {
                 return Err(format!("exit id {:?} is empty or used twice", e.id));
             }
             ids.insert(e.id.clone(), true);
@@ -544,18 +595,26 @@ impl Panel {
     }
 
     pub fn set_password(&mut self, pass: &str) {
-        self.salt = random_string(16);
-        let mut h = Sha256::new();
-        h.update(self.salt.as_bytes());
-        h.update(pass.as_bytes());
-        self.hash = hex::encode(h.finalize());
+        self.salt = random_string(32);
+        self.hash = self.password_hash(pass);
+    }
+
+    fn password_hash(&self,pass:&str)->String {
+        use ring::pbkdf2;
+        let mut out=[0u8;32];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256,std::num::NonZeroU32::new(600_000).unwrap(),
+            self.salt.as_bytes(),pass.as_bytes(),&mut out);
+        format!("pbkdf2-sha256$600000${}",hex::encode(out))
     }
 
     pub fn check_password(&self, user: &str, pass: &str) -> bool {
-        let mut h = Sha256::new();
-        h.update(self.salt.as_bytes());
-        h.update(pass.as_bytes());
-        let want = hex::encode(h.finalize());
+        // Preserve old installations without rewriting credentials during upgrade.
+        let want = if self.hash.len()==64 {
+            let mut h = Sha256::new();
+            h.update(self.salt.as_bytes());
+            h.update(pass.as_bytes());
+            hex::encode(h.finalize())
+        }else{self.password_hash(pass)};
         use subtle::ConstantTimeEq;
         let ok_user = user.as_bytes().ct_eq(self.user.as_bytes()).into();
         let ok_pass = want.as_bytes().ct_eq(self.hash.as_bytes()).into();
