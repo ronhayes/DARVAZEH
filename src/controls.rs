@@ -66,6 +66,7 @@ pub struct Ledger {
     incidents:Mutex<Vec<Incident>>,
     last:Mutex<Vec<u8>>,
     pub alerts:tokio::sync::mpsc::Sender<String>,
+    pub(crate) display_locations:Mutex<crate::telegram::names::Locations>,
     receiver:tokio::sync::Mutex<tokio::sync::mpsc::Receiver<String>>,
 }
 impl Ledger{
@@ -75,7 +76,7 @@ impl Ledger{
         let disk=serde_json::from_slice::<Disk>(&bytes).unwrap_or_default();
         let (alerts,receiver)=tokio::sync::mpsc::channel(32);
         let ledger=Self{path,usage:Mutex::new(disk.usage.into_iter().map(|(k,v)|(k,Arc::new(Mutex::new(v)))).collect()),
-            incidents:Mutex::new(disk.incidents),last:Mutex::new(bytes),alerts,receiver:tokio::sync::Mutex::new(receiver)};
+            incidents:Mutex::new(disk.incidents),last:Mutex::new(bytes),alerts,display_locations:Mutex::default(),receiver:tokio::sync::Mutex::new(receiver)};
         ledger.configure(c);
         ledger
     }
@@ -153,17 +154,86 @@ impl Ledger{
         }else{eprintln!("DARVAZEH: could not persist traffic limits")}
     }
     pub async fn notifications(&self,store:&crate::config::Store){
+        self.forward_alerts(store,|c,part|async move{
+            let simple=self.path.parent().is_some_and(|dir|crate::telegram::simple(dir,&c));
+            send_as(&c,&part,false,"",None,simple,None).await
+        }).await
+    }
+    async fn forward_alerts<F,Fut>(&self,store:&crate::config::Store,deliver:F)
+    where F:Fn(Controls,String)->Fut,Fut:std::future::Future<Output=Result<(),String>>{
         let mut rx=self.receiver.lock().await;
-        while let Some(message)=rx.recv().await{
+        // Keep failed deliveries in memory, scoped to the original recipient.
+        // Drain new events during backoff so a failed send need not block an urgent report.
+        use tokio::time::Instant;
+        struct Delivery{
+            language:String,
+            parts:std::collections::VecDeque<String>,
+            urgent:bool,
+            retry:Instant,
+            delay:u64,
+        }
+        let mut pending:Vec<Delivery>=Vec::new();
+        let mut owner=None;
+        let mut available=Instant::now();
+        loop{
+            let now=Instant::now().max(available);
+            let next=pending.iter().enumerate().min_by_key(|(_,d)|(d.retry.max(now),!d.urgent,d.retry))
+                .map(|(i,d)|(i,d.retry.max(available)));
+            let message=tokio::select!{
+                biased;
+                _=tokio::time::sleep_until(next.map_or(available,|v|v.1)),if next.is_some()=>{
+                    let cfg=store.get();
+                    if owner.as_ref()!=Some(&cfg.controls){pending.clear();continue}
+                    let (i,_)=next.unwrap();
+                    let item=&mut pending[i];
+                    let mut recipient=cfg.controls;
+                    recipient.bot_language=item.language.clone();
+                    let result=deliver(recipient,item.parts.front().unwrap().clone()).await;
+                    available=Instant::now()+Duration::from_secs(1);
+                    if result.is_ok(){
+                        item.parts.pop_front();
+                        item.delay=2;
+                        if item.parts.is_empty(){pending.remove(i);}
+                    }else{
+                        if item.delay==2{eprintln!("DARVAZEH: Telegram delivery pending; retry scheduled")}
+                        item.retry=Instant::now()+Duration::from_secs(item.delay);
+                        item.delay=(item.delay*2).min(60);
+                    }
+                    continue
+                }
+                message=rx.recv(),if pending.len()<128=>{
+                    let Some(message)=message else{return};
+                    message
+                }
+            };
             let cfg=store.get();
-            let message=crate::telegram::alert_text(&cfg.controls,&message);
-            if cfg.controls.telegram && send(&cfg.controls,&message).await.is_err(){
-                tokio::time::sleep(Duration::from_secs(4)).await;
-                if store.get().controls==cfg.controls && send(&cfg.controls,&message).await.is_err(){
-                    eprintln!("DARVAZEH: Telegram delivery failed after retry")
+            if owner.as_ref()!=Some(&cfg.controls){
+                pending.clear();
+                owner=Some(cfg.controls.clone());
+            }
+            if !cfg.controls.telegram{continue}
+            let stamp=Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let mut batch=vec![message];
+            let clock=||Utc::now().format("%H:%M:%S").to_string();
+            let mut times=vec![clock()];
+            let deadline=tokio::time::Instant::now()+Duration::from_secs(4);
+            while batch.len()<256{
+                if let Ok(next)=rx.try_recv(){batch.push(next);times.push(clock());continue}
+                if batch.iter().any(|s|crate::telegram::urgent(s)){break}
+                match tokio::time::timeout_at(deadline,rx.recv()).await{
+                    Ok(Some(next))=>{batch.push(next);times.push(clock())},_=>break
                 }
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut language=cfg.controls.clone();
+            if let Some(dir)=self.path.parent(){
+                crate::telegram::localize(dir,&mut language,&cfg.controls.chat);
+            }
+            let names=crate::telegram::names::Names::new(&cfg,&self.display_locations.lock().unwrap(),language.bot_language=="en");
+            let parts=crate::telegram::timed_digest(&language,&batch,&stamp,&times,Some(&names));
+            if !parts.is_empty(){
+                pending.push(Delivery{language:language.bot_language,parts:parts.into(),urgent:batch.iter().any(|s|crate::telegram::urgent(s)),
+                    retry:Instant::now(),delay:2});
+            }
         }
     }
 }
@@ -173,25 +243,87 @@ pub fn valid_token(token:&str)->bool{
         && key.bytes().all(|c|c.is_ascii_alphanumeric() || b"_-".contains(&c)))
 }
 pub async fn send(c:&Controls,message:&str)->Result<(),String>{
-    send_as(c,message,false,false).await
+    send_as(c,message,false,"",None,false,None).await
 }
-pub async fn send_as(c:&Controls,message:&str,viewer:bool,remove:bool)->Result<(),String>{
+pub fn telegram_error(status:u16)->&'static str{
+    match status{
+        401|404=>"Telegram: invalid or revoked bot token",
+        400=>"Telegram: check chat ID and send /start first",
+        403=>"Telegram: bot blocked or chat inaccessible",
+        409=>"Telegram: webhook or another poller is active",
+        429=>"Telegram: rate limit reached",
+        _=>"Telegram delivery failed"
+    }
+}
+pub async fn bot_check(c:&Controls)->Result<(),String>{
+    if !valid_token(&c.token){return Err(telegram_error(401).into())}
+    let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8)).no_proxy().build().map_err(|_|telegram_error(0))?;
+    let r=client.post(format!("https://api.telegram.org/bot{}/getWebhookInfo",c.token))
+        .send().await.map_err(|_|"Telegram unreachable")?;
+    if !r.status().is_success(){return Err(telegram_error(r.status().as_u16()).into())}
+    let body=r.json::<serde_json::Value>().await.map_err(|_|telegram_error(0))?;
+    if body["ok"]!=true{return Err(telegram_error(0).into())}
+    if c.bot_admin && body["result"]["url"].as_str().is_some_and(|url|!url.is_empty()){
+        return Err(telegram_error(409).into())
+    }
+    Ok(())
+}
+fn payload(c:&Controls,message:&str,viewer:bool,page:&str)->serde_json::Value{
+    let mut out=serde_json::json!({"chat_id":c.chat,"parse_mode":"HTML","link_preview_options":{"is_disabled":true}});
+    let text=if c.bot_admin && !page.is_empty(){
+        out["reply_markup"]=crate::telegram::keyboard(c,message,viewer,page);
+        crate::telegram::screen(c,message,page)
+    }else{message.to_owned()};
+    out["text"]=serde_json::json!(crate::telegram::formatted(c,&text));
+    out["rich_message"]=crate::telegram::blocks(c,&text);
+    out
+}
+
+pub async fn send_as(c:&Controls,message:&str,viewer:bool,page:&str,edit:Option<i64>,simple:bool,choices:Option<serde_json::Value>)->Result<(),String>{
     let err="Telegram delivery failed";
     if !valid_token(&c.token)||c.chat.parse::<i64>().is_err(){return Err(err.into())}
     let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(6)).no_proxy().build().map_err(|_|err)?;
-    let mut payload=serde_json::json!({"chat_id":c.chat,"text":message,"link_preview_options":{"is_disabled":true}});
-    if remove{
-        payload["reply_markup"]=serde_json::json!({"remove_keyboard":true});
-    }else if c.bot_admin{
-        payload["reply_markup"]=crate::telegram::keyboard(c,message,viewer);
-    }
-    let response=client.post(format!("https://api.telegram.org/bot{}/sendMessage",c.token))
-        .json(&payload).send().await.map_err(|_|err)?;
-    if !response.status().is_success() || response.json::<serde_json::Value>().await
-        .ok().is_none_or(|v|v["ok"]!=true){return Err(err.into())}
-    Ok(())
+    let mut message=payload(c,message,viewer,page);
+    if let Some(choices)=choices{message["reply_markup"]=choices;}
+    if simple{message.as_object_mut().unwrap().remove("rich_message");}
+    deliver(&client,&format!("https://api.telegram.org/bot{}",c.token),message,edit).await
 }
+
+async fn deliver(client:&reqwest::Client,base:&str,mut payload:serde_json::Value,edit:Option<i64>)->Result<(),String>{
+    let err="Telegram delivery failed";
+    let mut rich=payload.clone();
+    if let Some(keyboard)=rich.get("reply_markup").cloned(){
+        crate::telegram::buttons(&mut rich["rich_message"],&keyboard);
+        rich.as_object_mut().unwrap().remove("reply_markup");
+    }
+    for key in ["text","parse_mode","link_preview_options"]{rich.as_object_mut().unwrap().remove(key);}
+    payload.as_object_mut().unwrap().remove("rich_message");
+    let mut editing=edit.filter(|id|*id>0);
+    let mut native=rich.get("rich_message").is_some();
+    loop{
+        let mut body=if native{rich.clone()}else{payload.clone()};
+        let method=if let Some(id)=editing{
+            body["message_id"]=serde_json::json!(id);
+            "editMessageText"
+        }else if native{"sendRichMessage"}else{"sendMessage"};
+        let res=client.post(format!("{base}/{method}")).json(&body).send().await.map_err(|_|err)?;
+        let status=res.status().as_u16();
+        if native && status==404{native=false;continue}
+        let result=res.json::<serde_json::Value>().await.map_err(|_|err)?;
+        if status==200 && result["ok"]==true{return Ok(())}
+        if status!=400{return Err(telegram_error(status).into())}
+        let why=result["description"].as_str().unwrap_or("");
+        if editing.is_some() && why.contains("message is not modified"){return Ok(())}
+        if editing.is_some() && (why.contains("message to edit not found") || why.contains("message can't be edited")){
+            editing=None;continue
+        }
+        if native{native=false;continue}
+        if editing.take().is_none(){return Err(telegram_error(status).into())}
+    }
+}
+
 
 const FORMAT:&str="DARVAZEH-1";
 fn backup_key(phrase:&str,salt:&[u8])->Result<aead::LessSafeKey,()>{
@@ -220,4 +352,3 @@ pub fn decrypt(phrase:&str,v:serde_json::Value)->Result<serde_json::Value,()>{
         aead::Aad::from(FORMAT.as_bytes()),&mut bytes).map_err(|_|())?;
     serde_json::from_slice(plain).map_err(|_|())
 }
-

@@ -90,6 +90,17 @@ async function api(method, path, body, signal) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 401 && path !== "login") { if(!addressChanged)showLogin(); throw new Error(serverText(data.error) || i18n("وارد نشده‌اید","Sign in required")); }
   if (!r.ok) throw new Error(serverText(data.error) || r.statusText);
+  if(path==="state"){
+    const labels=data.display?.[LANG];
+    for(const exit of data.exits){
+      const label=labels?.exits?.[exit.id];
+      if(typeof label==="string" && label!==exit.name){
+        exit.originalName=exit.name;
+        exit.name=label;
+      }
+    }
+    data.live.events?.forEach((event,i)=>{if(labels?.events?.[i])event.text=labels.events[i]});
+  }
   if(LANG==="en"){
     if(path==="state"){
       for(const exit of data.exits){
@@ -146,6 +157,9 @@ const ART = {
   ssh: `<svg viewBox="0 0 48 48" fill="none"><rect x="8" y="11" width="32" height="26" rx="5" fill="#2c2c2c"/><path d="M15 21l5 4-5 4" stroke="#ffd54d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 30h8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>`,
   http: `<svg viewBox="0 0 48 48" fill="none"><rect x="9" y="12" width="30" height="24" rx="5" stroke="#2c2c2c" stroke-width="2"/><path d="M9 19h30" stroke="#2c2c2c" stroke-width="2"/><circle cx="14" cy="15.5" r="1.3" fill="#2c2c2c"/><path d="M17 27h14m-4-4 4 4-4 4" stroke="#2c2c2c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><rect x="28" y="7" width="12" height="7" rx="3.5" fill="#ffd54d"/></svg>`,
 };
+const genericProviderMark='<circle cx="24" cy="24" r="18" fill="#eac17d" stroke="#2c2c2c" stroke-width="2"/><path d="M12 24h24M24 6c-10 10-10 26 0 36M24 6c10 10 10 26 0 36" fill="none" stroke="#2c2c2c" stroke-width="2"/>';
+const providerMarks={xproton:genericProviderMark,hideroute:genericProviderMark};
+for(const [kind,mark] of Object.entries(providerMarks))ART[kind]=`<svg viewBox="0 0 48 48">${mark}</svg>`;
 const thumb = (kind) => h("span", { class: "thumb", "aria-hidden": "true" }, art(ART[kind] || ART.http));
 const ICON = {
   dots: `<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>`,
@@ -197,18 +211,23 @@ const ui = { selected: undefined, zoom: 1, cx: 500, cy: 197, mapExpanded: false 
 const STATE_WORD = { ok: i18n("باز","Available"), geo: i18n("کشور بسته","Region restricted"), challenge: i18n("کپچا","Challenge"), error: i18n("وصل نشد","Failed"), down: i18n("بسته","Unavailable") };
 const KIND_WORD = { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: "IPv4", direct6: "IPv6", psiphon: i18n("سایفون","Psiphon"), opera: "Opera", ssh: "SSH" };
 KIND_WORD.hola = "Hola";
+KIND_WORD.xproton = "Proton";
+KIND_WORD.hideroute = "Hide";
 KIND_WORD.wireguard = "WireGuard";
 KIND_WORD.proton = KIND_WORD.wireguard; // Existing preview configurations.
 const OPERA_WORD = { EU: i18n("اروپا","Europe"), AS: i18n("آسیا","Asia"), AM: i18n("آمریکا","Americas") };
 // What the small line under an exit's name says about its kind.
-const kindLine = (x) => KIND_WORD[x.kind] + (x.plus ? "+" : "") +
+const kindLine = (x) => ["xproton","hideroute"].includes(x.kind) ? [KIND_WORD[x.kind],x.region,x.has_key?"WireGuard":x.address].filter(Boolean).join(" · ") : KIND_WORD[x.kind] + (x.plus ? "+" : "") +
   (x.kind === "opera" ? i18n("، ",", ") + OPERA_WORD[x.region] : ["psiphon","hola"].includes(x.kind) ? i18n("، ",", ") + (x.region ? country(x.region) : i18n("بهترین کشور","Best region")) : "");
 
 const liveExit = (id) => {
   const live=(S.live.exits || []).find((x) => x.id === id) || { results: {}, trace: {} };
   if(!live.hola_retry_at)return live;
   const time=new Date(live.hola_retry_at*1000).toLocaleString(LOCALE,{dateStyle:"short",timeStyle:"short"});
-  return {...live,err:i18n(`محدودیت موقت Hola · تلاش خودکار بعدی: ${time} به وقت دستگاه شما`,`Temporary Hola restriction · Next retry: ${time} local time`)};
+  const due=live.hola_retry_at*1000<=Date.now();
+  return {...live,err:due?
+    i18n(`محدودیت موقت Hola · زمان تلاش ثبت‌شده سپری شده: ${time} به وقت دستگاه شما`,`Temporary Hola restriction · Recorded retry time has passed: ${time} local time`):
+    i18n(`محدودیت موقت Hola · تلاش خودکار بعدی: ${time} به وقت دستگاه شما`,`Temporary Hola restriction · Next retry: ${time} local time`)};
 };
 const liveSvc = (id) => (S.live.services || []).find((x) => x.id === id) || {};
 const exitOf = (id) => S.exits.find((x) => x.id === id);
@@ -218,8 +237,19 @@ const country = cc => LANG==="en" ? (/^[a-z]{2}$/i.test(cc)&&countryNames ? coun
 const usersOf = (exitId) => S.services.filter((sv) => sv.enabled && liveSvc(sv.id).exit === exitId);
 
 async function refresh(force) {
-  S = await api("GET", "state");
+  const warning=$("#state-warning");
+  try {
+    S = await api("GET", "state");
+    warning.hidden=true;
+  } catch(error) {
+    if(S && !addressChanged){
+      warning.textContent=i18n("تازه‌سازی ناموفق بود. آخرین اطلاعات دریافتی نمایش داده می‌شود.","Refresh failed. Showing the last available data.");
+      warning.hidden=false;
+    }
+    throw error;
+  }
   if(addressChanged)return;
+  if(dlg.open) updateLocations(editing?.kind || xf.querySelector("[name=kind]:checked")?.value);
   render(force);
   checkReleaseNotice();
 }
@@ -249,6 +279,8 @@ $("#theme").addEventListener("click", () => {
 });
 
 function showLogin() {
+  $("#startup").hidden=true;
+  $("#state-warning").hidden=true;
   activeIssues.clear();pastIssues.length=0;
   $("#view").replaceChildren();
   for(const d of $$("dialog[open]"))d.close();
@@ -263,12 +295,17 @@ function showLogin() {
 $("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const f = ev.target;
+  const submit=f.querySelector("[type=submit]");
+  if(submit.disabled)return;
+  submit.disabled=true;
+  f.setAttribute("aria-busy","true");
   $("#login-error").textContent = "";
   try {
     await api("POST", "login", { user: f.user.value, pass: f.pass.value });
     f.pass.value = "";
-    start();
+    await start();
   } catch (e) { $("#login-error").textContent = e.message; }
+  finally{submit.disabled=false;f.removeAttribute("aria-busy");}
 });
 $("#logout").addEventListener("click", async () => {
   if(dirtyPage()&&!confirm(i18n("تغییرات ذخیره‌نشده کنار گذاشته شود؟","Discard unsaved changes?")))return;
@@ -320,7 +357,12 @@ function route() {
   $("#check-now").hidden = view==="settings" || view==="connect";
   $$(".tabs a").forEach((a) => (a.dataset.view === (view==="connect"?"lanes":view) ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   more.classList.toggle("current",["history","settings"].includes(view));
-  if (S) render(true);
+  if (S) {
+    render(true);
+    const main=$("#view");
+    main.setAttribute("aria-label",view==="connect"?i18n("راهنمای اتصال","Connection guide"):$(".tabs [aria-current=page]").textContent);
+    if(!$("#app").hidden)main.focus({preventScroll:true});
+  }
   window.scrollTo({ top: 0 });
 }
 window.addEventListener("hashchange", route);
@@ -363,7 +405,8 @@ function updateLive() {
 function summaryLine() {
   if (S.live.running) return i18n("در حال تست همه‌ی خروجی‌ها…","Testing all exits\u2026");
   const on = S.services.filter((x) => x.enabled);
-  const bad = on.filter((x) => liveSvc(x.id).state !== "ok");
+  if(on.length && !freshSample(S.live.last_run))return i18n("نتیجهٔ سرویس‌ها قدیمی یا ناموجود است.","Service results are stale or unavailable.");
+  const bad = on.filter((x) => !freshSample(S.live.last_run) || liveSvc(x.id).state !== "ok");
   if (!on.length) return i18n("هیچ سرویسی روشن نیست.","No services enabled.");
   return (bad.length ? bad.map((x) => x.name).join(i18n("، ",", ")) + i18n(" مشکل دارد. "," unavailable. ") : i18n("همه‌ی سرویس‌ها باز هستند. ","All services available. ")) + i18n("آخرین تست ","Last test: ") + ago(S.live.last_run) + ".";
 }
@@ -371,9 +414,9 @@ function summaryLine() {
 function viewDashboard() {
   const host = S.host.hostname || i18n("این سرور","This server");
   const enabled = S.exits.filter(x=>x.enabled);
-  const open = enabled.filter(x => liveExit(x.id).up).length;
+  const open = enabled.filter(x => verifiedExit(liveExit(x.id))).length;
   const services = S.services.filter(x => x.enabled);
-  const reachable = services.filter(x => liveSvc(x.id).state === "ok").length;
+  const reachable = services.filter(x => freshSample(S.live.last_run) && liveSvc(x.id).state === "ok").length;
   const state = S.live.running ? "pending" : reachable && reachable === services.length ? "ok" : "warn";
   return h("div", {class:"citadel ancient royal"},
     h("header", {class:"road-hero"},
@@ -387,19 +430,36 @@ function viewDashboard() {
       h("img", {src:"dalan.svg", alt:"", class:"hall-art"})),
     h("div", {class:"road-report"},
       h("div", {class:"report-host", "data-status":state}, ltr(host), h("small", {}, summaryLine())),
-      h("a", {href:"#tests"}, h("b", {}, fa(open)+i18n(" از "," of ")+fa(enabled.length)), i18n("گذرگاه متصل","Exits online")),
-      h("a", {href:"#tests"}, h("b", {}, fa(reachable)+i18n(" از "," of ")+fa(services.length)), i18n("سرویس در دسترس","Services available"))),
+      h("a", {href:"#tests"}, h("b", {}, fa(open)+i18n(" از "," of ")+fa(enabled.length)), i18n("گذرگاه با تأیید تازه","Recently verified exits")),
+      h("a", {href:"#tests"}, h("b", {}, (freshSample(S.live.last_run)?fa(reachable):"—")+i18n(" از "," of ")+fa(services.length)), i18n("سرویس در دسترس","Services available"))),
     resourcePanel(S.resources,true),
     h("section", {class:"passage-hall"}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۱","01")), h("h2", {}, i18n("گذرگاه‌ها","Exits")), h("small", {}, i18n("برای نمایش مسیر روی نقشه، گذرگاه را انتخاب کنید.","Select an exit to show its route on the map."))), exitRow()),
     h("div", {class:"road-atlas"}, h("section", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۲","02")), h("h2", {}, i18n("اطلس راه‌ها","Route map"))), mapCard()), h("aside", {}, h("div", {class:"section-inscription"}, h("span", {}, i18n("۰۳","03")), h("h2", {}, i18n("دیده‌بانی","Overview"))), servicesCard())));
 }
 
+// Presentation freshness only; no probe or network behavior is changed.
+const freshSample=stamp=>{
+  const time=Date.parse(stamp||"");
+  const minutes=Number(S.settings?.check_minutes)||10;
+  const age=Date.now()-time;
+  return Number.isFinite(time) && age>=-300000 && age<=Math.max(15,3*minutes)*60000;
+};
+const verifiedExit=live=>!!(live.up && !live.err && live.trace?.ip && freshSample(live.checked_at));
+function exitLabel(x,live){
+  if(!x.enabled)return i18n("غیرفعال","Disabled");
+  if(live.checking)return i18n("در حال بررسی","Checking");
+  if(verifiedExit(live))return i18n("متصل","Online");
+  if(live.up && !live.err && live.trace?.ip && !freshSample(live.checked_at))return i18n("نتیجه قدیمی؛ نیازمند بررسی","Stale result; check needed");
+  if(live.err||(!live.up&&live.checked_at))return i18n("اتصال ناموفق","Connection failed");
+  return i18n("در انتظار تأیید","Awaiting verification");
+}
 function exitMeta(x) {
   const live = liveExit(x.id);
   if (!x.enabled) return [h("span", {}, i18n("خاموش","Off"))];
   if (live.checking) return [h("span", {}, i18n("در حال تست…","Testing\u2026"))];
   if (live.err) return [h("span", { class: live.err.startsWith(i18n("در حال","Starting")) ? "" : "bad" }, live.err)];
-  if (!live.trace || !live.trace.ip) return [h("span", {}, i18n("هنوز تست نشده","Not tested yet"))];
+  if (!verifiedExit(live)) return [h("span", {},live.up&&live.trace?.ip&&!freshSample(live.checked_at)?i18n("نمونهٔ قدیمی است","Sample is stale"):live.checked_at&&!live.up?i18n("پاسخ دریافت نشد","No response"):i18n("IP خروجی هنوز تأیید نشده","Exit IP not verified yet"))];
+  if (!live.trace.country || !project(live.trace.country))return [h("span",{},i18n("موقعیت روی نقشه نامشخص است","Map location unavailable"))];
   const n = usersOf(x.id).length;
   return [h("span", {}, country(live.trace.country)), h("span", {}, ltr(live.trace.ms + " ms")), n ? h("span", {}, fa(n) + i18n(" سرویس"," services")) : null];
 }
@@ -407,17 +467,18 @@ function exitMeta(x) {
 function measuredIP(id) {
   if (!id || !exitOf(id)?.enabled) return null;
   const live = liveExit(id);
-  if (!live.up || !live.trace?.ip) return null;
+  if (!verifiedExit(live)) return null;
   return h("bdi", {class:"measured-ip",dir:"ltr",
     title:i18n("IP خروجی در آخرین آزمون موفق؛ ممکن است با هر اتصال تغییر کند","Last verified exit IP. It may change with each connection.")}, live.trace.ip);
 }
 
 function warpRecovery(x){
-  const enabled=!!x.recover_ip;
+  const globalRotation=!!S.settings?.auto_rotate;
+  const enabled=globalRotation || !!x.recover_ip;
   const label=i18n("تعویض خودکار IP برای ","Automatic IP recovery for ")+x.name;
-  const hint=i18n("پس از دو آزمون ناموفق اتصال یا دو پاسخ ۴۰۳، نشانی تازه بررسی می‌شود. سقف تلاش در تنظیمات پایش تعیین می‌شود.","After two failed checks or two 403 responses, test a new IP. Set the hourly limit under Monitoring.");
+  const hint=globalRotation?i18n("تعویض هنگام مسدودی IP برای همهٔ وارپ‌ها در تنظیمات پایش روشن است.","IP block recovery is enabled for all WARP exits in Monitoring."):i18n("پس از دو بار تأیید مسدودی IP، نشانی تازه فقط در صورت موفقیت همان سرویس جایگزین می‌شود.","After two explicit IP blocks, switch only if the same service works on the new IP.");
   return h("button",{type:"button",class:"warp-recovery",role:"switch",
-    "aria-label":label,"aria-checked":String(enabled),title:hint,
+    "aria-label":label,"aria-checked":String(enabled),title:hint,disabled:globalRotation,
     onclick:ev=>act(ev.currentTarget,
       ()=>api("PUT","exits/"+x.id,{recover_ip:!enabled}),
       enabled?i18n("تعویض خودکار این گذرگاه خاموش شد.","Automatic recovery disabled for this exit."):hint)},
@@ -427,21 +488,21 @@ function warpRecovery(x){
 function exitRow() {
   const row = h("div", { class: "exits", role: "list", "aria-label": i18n("خروجی‌ها","Exits") });
   for (const x of S.exits) {
+    const live=liveExit(x.id);
     const card = h("div", {
-      class: "card exit-card" + (x.enabled ? "" : " off"), "data-state": !x.enabled ? "off" : liveExit(x.id).checking ? "pending" : liveExit(x.id).up ? "up" : "unknown", role: "listitem", tabindex: "0",
+      class: "card exit-card" + (x.enabled ? "" : " off"), "data-state": !x.enabled ? "off" : live.checking ? "pending" : verifiedExit(live) ? "up" : live.err||(!live.up&&live.checked_at) ? "down":"pending", role: "listitem", tabindex: "0",
       "aria-pressed": ui.selected === x.id ? "true" : "false",
       onclick: (ev) => { if (!ev.target.closest("button")) selectExit(x.id); },
       ondblclick: (ev) => { if (!ev.target.closest("button")) openExit(x); },
       title: i18n("دو بار بزنید تا ویرایش شود","Double-click to edit"),
       onkeydown: (ev) => { if (ev.target===ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); selectExit(x.id); } },
     },
-      h("div", {class:"gate-stage", "aria-hidden":"true"}, h("div", {class:"gate-opening"}, h("i", {class:"gate-leaf right"}), h("i", {class:"gate-leaf left"}), h("span", {class:"gate-beam"}), h("span", {class:"gate-road"}))),
-      h("div", {class:"gate-status"}, !x.enabled ? i18n("غیرفعال","Disabled") : liveExit(x.id).checking ? i18n("در حال بررسی","Checking") : liveExit(x.id).up ? i18n("گذرگاه باز","Exits online") : liveExit(x.id).err ? i18n("اتصال ناموفق","Connection failed") : i18n("در انتظار تست","Awaiting test")),
-      thumb(x.kind),
+      h("span",{class:"thumb","aria-hidden":"true"},gatewayLogo(x.kind)),
       h("div", { class:"gate-info" },
         h("div", { class: "name" }, x.name, x.plus ? h("span", { class: "chip" }, "+") : null),
+        h("div", {class:"gate-status"},exitLabel(x,live)),
         measuredIP(x.id),
-        h("div", { class: "sub" }, exitMeta(x))),
+        x.enabled&&!liveExit(x.id).checking?h("div", { class: "sub" }, exitMeta(x)):null),
       x.kind==="warp" ? warpRecovery(x) : null,
       ["wireguard","proton"].includes(x.kind) ? h("button",{type:"button",class:"pill",
         onclick:()=>openExit(x)},i18n("مشاهده و ویرایش فایل","View and edit file")) : null,
@@ -463,10 +524,11 @@ function selectExit(id) {
 
 // Local vector marks also work when the panel has no external asset access.
 const gatewayMarks = {
-  opera: '<path fill="#db163b" fill-rule="evenodd" d="M24 2a21 22 0 1 0 0 44 21 22 0 1 0 0-44M23 8a10 16 0 1 1 0 32 10 16 0 1 1 0-32"/><path fill="#9f1539" d="M24 8c14-9 28 20 12 34-4 3-9 4-14 4 14-6 16-34 2-38"/>',
-  psiphon: '<circle cx="24" cy="24" r="22" fill="#bf2430"/><path fill="#fff" fill-rule="evenodd" d="M13 39V9h13a10 10 0 0 1 0 21h-6v9zm7-15h6a4.5 4.5 0 0 0 0-9h-6z"/>',
-  warp: '<path fill="#f68316" d="M3 33a8 8 0 0 1 8-11A14 14 0 0 1 39 24L34 35H4z"/><path fill="#ffb146" d="M35 35l5-11q8 1 7 11z"/><path stroke="#fff" stroke-width="2.6" stroke-linecap="round" d="M4 31h21l5-5h12"/>',
-  hola: '<path fill="#ec6419" d="M23 1q19 10 13 22l6-6c10 26-16 35-30 24Q-1 31 9 15l3 8Q22 16 23 1"/><ellipse cx="24" cy="31" rx="14" ry="11" fill="#ffdd78"/><path d="M17 27v4m14-4v4m-11 4q4 4 8 0" stroke="#542810" stroke-width="3" stroke-linecap="round"/>',
+  ...providerMarks,
+  opera: genericProviderMark,
+  psiphon: genericProviderMark,
+  warp: genericProviderMark,
+  hola: genericProviderMark,
 };
 function gatewayLogo(kind) {
   const server = kind==="direct4" || kind==="direct6";
@@ -493,7 +555,7 @@ function mapPoints() {
   const byCC = {};
   for (const x of S.exits) {
     const l = liveExit(x.id);
-    if (!x.enabled || !l.trace || !l.trace.country) continue;
+    if (!x.enabled || !verifiedExit(l) || !l.trace.country) continue;
     (byCC[l.trace.country] ||= []).push(x);
   }
   const homePoint = homeCC && project(homeCC);
@@ -684,9 +746,10 @@ function arc(a0, a1, r = 100, cx = 120, cy = 120) {
 
 function gaugeCard() {
   const on = S.services.filter((x) => x.enabled);
-  const ok = on.filter((x) => liveSvc(x.id).state === "ok").length;
-  const word = !on.length ? i18n("سرویسی روشن نیست","No services enabled") : i18n(`${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`,`${fa(ok)} of ${fa(on.length)} services available`);
-  return instrument("availability",i18n("وضعیت دسترسی","Availability"),on.length?100*ok/on.length:null,word);
+  const fresh=freshSample(S.live.last_run);
+  const ok = on.filter((x) => fresh && liveSvc(x.id).state === "ok").length;
+  const word = !on.length ? i18n("سرویسی روشن نیست","No services enabled") : !fresh?i18n("نتیجهٔ سرویس‌ها قدیمی یا ناموجود است.","Service results are stale or unavailable."):i18n(`${fa(ok)} از ${fa(on.length)} سرویس در دسترس است`,`${fa(ok)} of ${fa(on.length)} services available`);
+  return instrument("availability",i18n("وضعیت دسترسی","Availability"),on.length&&fresh?100*ok/on.length:null,word);
 }
 
 function instrument(id,title,value,detail){
@@ -731,7 +794,7 @@ function instrument(id,title,value,detail){
 }
 
 function serviceStatus(sv) {
-  return !sv.enabled ? "off" : liveSvc(sv.id).state === "ok" ? "ok" : "other";
+  return !sv.enabled ? "off" : freshSample(S.live.last_run) && liveSvc(sv.id).state === "ok" ? "ok" : "other";
 }
 
 function serviceList(services) {
@@ -740,10 +803,10 @@ function serviceList(services) {
     const live = liveSvc(sv.id);
     const ex = exitOf(live.exit);
     const lx = live.exit ? liveExit(live.exit) : null;
-    const st = sv.enabled ? live.state || "error" : "";
-    const sub = !sv.enabled ? i18n("خاموش","Off") : !ex ? i18n("خروجی ندارد","No exit") : (sv.pin ? i18n("ثابت روی ","Pinned to ") : i18n("از ","Via ")) + ex.name;
-    const cc = sv.enabled && ex && lx?.trace?.country;
-    const status = sv.enabled ? stateWord(sv.id, st) || i18n("در حال بررسی","Checking") : i18n("خاموش","Off");
+    const st = sv.enabled ? freshSample(S.live.last_run)?live.state || "error":"pending" : "";
+    const sub = !sv.enabled ? i18n("خاموش","Off") : !freshSample(S.live.last_run) ? i18n("نتیجه قدیمی یا ناموجود","Result stale or unavailable") : !ex ? i18n("خروجی ندارد","No exit") : (sv.pin ? i18n("ثابت روی ","Pinned to ") : i18n("از ","Via ")) + ex.name;
+    const cc = sv.enabled && ex && lx && freshSample(S.live.last_run) && verifiedExit(lx) && lx.trace?.country;
+    const status = sv.enabled ? !freshSample(S.live.last_run)?i18n("نتیجه قدیمی یا ناموجود","Result stale or unavailable"):stateWord(sv.id, st) || i18n("در حال بررسی","Checking") : i18n("خاموش","Off");
     const badge = serviceLogo(sv);
     const button = h("button", {
       class: "svc-row" + (sv.enabled ? "" : " off"), "data-service-id":sv.id, type: "button", onclick: () => openService(sv.id),
@@ -762,11 +825,12 @@ function serviceList(services) {
 
 function servicesCard() {
   const on = S.services.filter(x => x.enabled);
-  const ok = on.filter(x => liveSvc(x.id).state === "ok").length;
+  const fresh=freshSample(S.live.last_run);
+  const ok = on.filter(x => fresh && liveSvc(x.id).state === "ok").length;
   return h("section", { class: "dark-card svc-preview", "aria-labelledby": "svc-title" },
     h("div", { class: "card-head" },
       h("h2", { class: "card-title", id: "svc-title" }, i18n("سرویس‌ها","Services")),
-      ltr(ok + "/" + on.length, "count"),
+      ltr((fresh?ok:"—") + "/" + on.length, "count"),
       h("a", {href:"#services"}, i18n("مشاهده همه ←","View all \u2192"))),
     serviceList(S.services),
     h("button", { class: "svc-add", type: "button", onclick: () => openService(null) },
@@ -788,7 +852,7 @@ function serviceEntry(sv, query) {
   const order = sv.priority || [];
   const name = id => exitOf(id)?.name || id;
   const active = status === "ok";
-  const label = active ? i18n("در دسترس","Available") : !sv.enabled ? i18n("خاموش","Off") : stateWord(sv.id,live.state) || i18n("در حال بررسی","Checking");
+  const label = active ? i18n("در دسترس","Available") : !sv.enabled ? i18n("خاموش","Off") : !freshSample(S.live.last_run)?i18n("نتیجه قدیمی یا ناموجود","Result stale or unavailable"):stateWord(sv.id,live.state) || i18n("در حال بررسی","Checking");
   const manage = {type:"button","data-service-id":sv.id,onclick:()=>openService(sv.id)};
   return h("li",{class:"service-entry","data-status":status},
     h("button",{...manage,class:"service-identity","data-action":"edit","aria-label":i18n("مدیریت ","Manage ")+sv.name},
@@ -796,8 +860,8 @@ function serviceEntry(sv, query) {
       h("span",{},h("b",{dir:"auto"},sv.name),
         h("small",{},ltr(domain),domains.length>1?h("em",{title:fa(domains.length)+i18n(" دامنه"," domains")}, "+"+fa(domains.length-1)):null))),
     h("div",{class:"service-path"},
-      h("div",{},h("bdi",{},exit ? exit.name : sv.enabled ? i18n("بدون گذرگاه","No exit") : i18n("مسیر خاموش","Routing off")),
-        h("small",{},exit && trace?.country ? country(trace.country) : sv.enabled ? i18n("کشور نامشخص","Unknown region") : i18n("آزمون غیرفعال","Tests disabled")),
+      h("div",{},h("bdi",{},!sv.enabled ? i18n("مسیر خاموش","Routing off") : !freshSample(S.live.last_run)?i18n("آخرین انتخاب نامعتبر یا قدیمی","Last selection stale or unavailable") : exit ? exit.name : i18n("بدون گذرگاه","No exit")),
+        h("small",{},exit && verifiedExit(liveExit(exit.id)) && trace?.country ? country(trace.country) : sv.enabled ? i18n("کشور نامشخص","Unknown region") : i18n("آزمون غیرفعال","Tests disabled")),
         active ? measuredIP(live.exit) : null),
       h("span",{class:"road-line","aria-hidden":"true"}),
       h("span",{class:"service-health"},label)),
@@ -1281,7 +1345,7 @@ function controlPage(title,banner,sections){
       h("div",{class:"control-layout"},h("div",{class:"settings-index"},search,nav,empty),body));
   }
   if(view==="observe")return h("div",{class:"control-page desk desk-observe"},
-    deskTitle("test",title),banner,h("div",{class:"control-layout"},nav,body));
+    deskTitle("test",title),nav,banner,h("div",{class:"control-layout"},body));
   return h("div",{class:"control-page"},h("header",{class:"routing-heading"},h("h1",{},title),h("a",{href:"#lanes",class:"pill"},i18n("بازگشت به دالان‌ها","Back to lanes"))),
     banner,h("div",{class:"control-layout"},nav,body));
 }
@@ -1548,6 +1612,15 @@ function routeControls(){
           return netField((k==="day"?i18n("روزانه","Daily"):i18n("ماهانه","Monthly"))+" · "+size(u[k])+remaining,input);
         }));
       });
+      const botStatus=netOutput();
+      const checkBot=async()=>{
+        botStatus.textContent=i18n("در حال بررسی تلگرام…","Checking Telegram…");
+        try{
+          const r=await api("POST","telegram-check",{});
+          botStatus.textContent=!r.enabled?i18n("توکن معتبر است؛ مدیریت ربات غیرفعال است.","Token valid; bot administration disabled."):
+            r.paired?i18n("توکن معتبر است و مدیر متصل است.","Token valid; owner paired."):i18n("توکن معتبر است؛ برای مدیریت، کد اتصال بگیرید.","Token valid; pair your account to manage the panel.");
+        }catch(err){botStatus.textContent=err.message}
+      };
       const test=netButton(i18n("آزمون تنظیمات ذخیره‌شده","Test saved settings"),async()=>{
         try{await api("POST","telegram-test",{});status.textContent=i18n("ارسال شد","Sent");}
         catch(err){status.textContent=err.message;}
@@ -1566,8 +1639,8 @@ function routeControls(){
           netField(i18n("زبان دکمه‌ها، پیام‌ها و هشدارهای ربات","Bot buttons, messages and alerts"),language),
           toggle("telegram","اعلان قطعی، بازیابی و تغییر IP","Notify on outages, recovery and IP changes"),
           toggle("bot_admin","مدیریت با ربات در گفت‌وگوی خصوصی","Private bot administration"),
-          netNote(i18n("ربات اختصاصی و شناسه عددی خود را وارد و ذخیره کنید. پس از هر راه‌اندازی، کد اتصال را ظرف دو دقیقه در گفت‌وگوی خصوصی ربات بفرستید. کد جدید اتصال قبلی را لغو می‌کند.","Save your dedicated bot and numeric private chat ID. After each restart, send the pairing command privately within two minutes. A new code revokes the previous session.")),
-          netField("Bot token",token),netField(i18n("Chat ID دریافت اعلان","Notification chat ID"),chat),toggle("clear_token","پاک کردن توکن","Remove token"),test),
+          netNote(i18n("توکن و شناسهٔ عددی خود را ذخیره کنید. در گفت‌وگوی خصوصی ربات /start را بزنید و سپس دستور اتصال پنل را ظرف دو دقیقه بفرستید.","Save the bot token and numeric chat ID. Send /start privately, then send the panel pairing command within two minutes.")),
+          netField("Bot token",token),netField(i18n("Chat ID دریافت اعلان","Notification chat ID"),chat),toggle("clear_token","پاک کردن توکن","Remove token"),netRow(netButton(i18n("بررسی اتصال ربات","Check bot connection"),checkBot),test),botStatus),
         netCard(i18n("فهرست ایران برای دالان‌ها","Iranian prefixes for lanes"),
           toggle("iran_updates","به‌روزرسانی روزانه از RIPEstat","Update daily from RIPEstat"),
           netButton(i18n("به‌روزرسانی اکنون","Update now"),async()=>{
@@ -1575,19 +1648,38 @@ function routeControls(){
             catch(err){status.textContent=err.message;}
           })),
         netRow(button,status));
-      form.oninput=()=>{root.dataset.dirty="true";status.textContent=i18n("تغییرات پایداری، تلگرام و بانک ایران با هم ذخیره می‌شوند.","Stability, Telegram and Iran list changes are saved together.");};
+      const snapshot=()=>JSON.stringify([
+        language.value,chat.value.trim(),!!token.value.trim(),
+        $$("input[type=checkbox]",form).map(el=>el.checked),
+        S.exits.map(({id})=>["day","month"].map(k=>c.limits[id]?.[k]??0)),
+        S.services.map(({id})=>{const r=c.rules[id]||{};return [r.path||"",r.expected||[],r.udp||"",r.quic||""];})
+      ]);
+      let original=snapshot(),saving=false;
+      function syncShared(){
+        const dirty=original!==snapshot();
+        button.disabled=saving||!dirty;
+        root.dataset.dirty=String(dirty);
+        status.textContent=dirty?i18n("تغییرات پایداری، تلگرام و بانک ایران با هم ذخیره می‌شوند.","Stability, Telegram and Iran list changes are saved together."):"";
+      }
+      form.oninput=form.onchange=syncShared;
+      syncShared();
       form.onsubmit=async ev=>{
-        ev.preventDefault();button.disabled=true;
+        ev.preventDefault();
+        if(saving||original===snapshot())return;
+        saving=true;button.disabled=true;
+        const editable=$$("input,select,textarea",form).filter(el=>!el.disabled);
+        editable.forEach(el=>el.disabled=true);
         try{
           await api("POST","controls",{...c,bot_language:language.value,token:token.value.trim(),chat:chat.value.trim()});
           if(schedule.dataset.dirty!=="true")schedule.reload();
           token.value="";root.dataset.dirty="false";status.textContent=i18n("ذخیره شد","Saved");
           pairing.replaceChildren();
-          if(group==="telegram")listUsers();
+          if(group==="telegram"){listUsers();if(c.telegram)checkBot();}
           c.clear_token=false;
           $$("input[type=checkbox]",form.children[3]).at(-1).checked=false;
+          original=snapshot();
         }catch(err){status.textContent=err.message;}
-        finally{button.disabled=false;}
+        finally{saving=false;editable.forEach(el=>el.disabled=false);button.disabled=original===snapshot();}
       };
       const metric=x=>x?`${routeName(x.id)} · ${x.ms} ms · ${x.reliability==null?"—":Math.round(100*x.reliability)+"%"} · ${i18n("هزینه","Cost")} ${x.cost} · ${stamp(x.at)}`:"—";
       const report=netCard(i18n("وضعیت مسیرها","Route status"),
@@ -1596,11 +1688,11 @@ function routeControls(){
         ...routes.map(r=>h("details",{},h("summary",{},S.services.find(x=>x.id===r.service)?.name||r.service),
           netNote(metric(r.selected)),netNote(i18n("جایگزین: ","Alternate: ")+metric(r.standby)))));
       const logs=netCard(i18n("تاریخچهٔ قطعی‌ها","Outage history"),
-        ...history.incidents.reverse().map(x=>netNote(`${stamp(x.start*1000)} · ${x.service} · ${routeName(x.exit)} → ${x.replacement?routeName(x.replacement):"—"} · ${x.reason} · ${x.end?stamp(x.end*1000)+" ("+(x.end-x.start)+" s)":i18n("ادامه دارد","Ongoing")}`)));
+        ...history.incidents.reverse().map(x=>netNote(`${stamp(x.start*1000)} · ${S.services.find(s=>s.id===x.service)?.name||i18n("سرویس نامشخص","Unknown service")} · ${routeName(x.exit)} → ${x.replacement?routeName(x.replacement):"—"} · ${x.reason} · ${x.end?stamp(x.end*1000)+" ("+(x.end-x.start)+" s)":i18n("ادامه دارد","Ongoing")}`)));
       if(!history.incidents.length)logs.append(netNote(i18n("قطعی ثبت نشده است.","No outages recorded.")));
       const members=netCard(i18n("کاربران ربات","Bot users"),
         netNote(i18n("برای فعال شدن دکمه‌های ربات، شناسهٔ عددی حساب تلگرام و نقش کاربر را انتخاب کنید و «دریافت کد اتصال» را بزنید. دریافت اعلان به‌تنهایی دسترسی نمی‌دهد.","To use the bot buttons, enter the Telegram user’s numeric ID, choose a role and select “Pair bot”. Receiving alerts alone does not grant access.")),
-        netNote(i18n("حداکثر ۸ کاربر. مدیر می‌تواند مسیرها را تغییر دهد. پس از راه‌اندازی مجدد سرور، هر کاربر باید دوباره متصل شود.","Up to 8 users. Admins can change routes. Each user must pair again after a server restart.")),
+         netNote(i18n("حداکثر ۸ کاربر. دسترسی تأییدشده پس از راه‌اندازی مجدد حفظ می‌شود. کد جدید دسترسی قبلی همان کاربر را لغو می‌کند.","Up to 8 users. Pairings survive restarts. A new code revokes the previous pairing for that user.")),
         netRow(netField("Chat ID",recipient),netField(i18n("نقش","Role"),role)),
         netAction(i18n("دریافت کد اتصال","Pair bot"),pairing,async()=>{
           if(root.dataset.dirty==="true")throw Error(i18n("ابتدا تغییرات را ذخیره کنید.","Save changes first."));
@@ -1789,8 +1881,8 @@ function viewSettings() {
       h("small",{},i18n("بین ۲ تا ۷۲۰ دقیقه. فاصلهٔ کوتاه‌تر، خرابی مسیر را زودتر نشان می‌دهد و درخواست‌های بیشتری می‌فرستد.","Set 2\u2013720 minutes. Shorter intervals detect failures faster and make more requests."))),
     h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("ترجیح کشور قبلی","Prefer previous country")),
       h("small", {}, i18n("در انتخاب خودکار، ابتدا خروجی‌های همان کشور بررسی می‌شوند. اگر مسیر سالمی پیدا نشود، کشور می‌تواند تغییر کند.","Automatic routing tries the same country first, then other countries if needed."))), sw("same_country", st.same_country)),
-    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("تعویض IP هنگام قطع همهٔ مسیرهای سرویس","Rotate IP when all service routes fail")),
-      h("small", {}, i18n("اگر هیچ مسیری برای یک سرویس خودکار پاسخ ندهد، از WARP متصل نشانی تازه درخواست می‌شود. برای بازیابی خود گذرگاه، کلید روی کارت WARP را روشن کنید.","If all automatic routes fail, request a new IP from a connected WARP exit. Use the switch on its card for exit recovery."))), sw("auto_rotate", st.auto_rotate)),
+    h("div", { class: "toggle-row" }, h("span", {}, h("b", {}, i18n("تعویض IP همهٔ وارپ‌ها هنگام مسدودی","Recover blocked IPs on all WARP exits")),
+      h("small", {}, i18n("پس از دو پاسخ صریح مسدودی IP از یک سرویس، نشانی تازه فقط در صورت موفقیت همان سرویس جایگزین می‌شود. با خاموش‌کردن این گزینه، کلید هر کارت WARP تعیین‌کننده است.","After two explicit IP blocks from one service, switch only if it works on the new IP. When off, each WARP card controls recovery."))), sw("auto_rotate", st.auto_rotate)),
     h("label", { class: "field" }, h("span", {}, i18n("سقف تلاش خودکار WARP در ساعت · ۱ تا ۳۰","WARP attempts per hour \u00b7 1\u201330")), h("input", { name: "rotate_hourly", type: "number", min: 1, max: 30, required:true, dir: "ltr", value: st.rotate_hourly }),
       h("small",{},i18n("این سقف بین همهٔ گذرگاه‌های WARP مشترک است. تغییر دستی از منوی سه‌نقطه انجام می‌شود.","Shared across WARP exits. Use the three-dot menu for manual changes."))),
     h("label", { class: "field" }, h("span", {}, i18n("مسیر عمومی برای مقصدهای بدون قانون یا سرویس","Default route for unmatched destinations")),
@@ -1902,6 +1994,7 @@ function filePicker(input,title,extension){
 }
 
 let editing = null;
+let exitSaving = false;
 const dlg = $("#exit-dialog");
 const xf = $("#exit-form");
 const wgText=h("textarea",{dir:"ltr",rows:6,autocomplete:"off",spellcheck:"false",maxlength:65536,placeholder:"[Interface]\n…\n[Peer]"});
@@ -1911,6 +2004,73 @@ const wgReplace=h("button",{type:"button",class:"pill",hidden:true,onclick:()=>w
   i18n("جایگزینی با فایل جدید","Replace with a new file"));
 let wgOriginal="";
 const manual=$("#manual-exits .kinds");
+const localProviders=["xproton","hideroute"];
+const localLabel=h("span",{});
+const localPreset=h("select",{name:"local_country",required:true,disabled:true});
+xf.hola_region.closest("label").after(h("label",{class:"field","data-for":localProviders.join(" ")},localLabel,localPreset));
+const providerLogin=h("input",{dir:"ltr",autocomplete:"off",maxlength:320,autocapitalize:"none",spellcheck:"false"});
+const providerPassword=h("input",{type:"password",dir:"ltr",autocomplete:"new-password",maxlength:1024});
+const providerOtp=h("input",{dir:"ltr",autocomplete:"one-time-code",inputmode:"numeric",pattern:"[0-9]{6}",maxlength:6});
+const providerSignup=h("a",{class:"provider-signup",target:"_blank",rel:"noopener noreferrer"});
+const providerTitle=h("label",{for:"provider-login"});
+providerLogin.id="provider-login";
+const providerFields=h("div",{class:"stack",hidden:true},
+  h("div",{class:"field"},h("span",{class:"provider-heading"},providerTitle,providerSignup),providerLogin),
+  h("label",{class:"field"},h("span",{},i18n("رمز حساب","Account password")),providerPassword),
+  h("label",{class:"field"},h("span",{},i18n("کد یک‌بارمصرف در صورت فعال بودن","One-time code if enabled")),providerOtp));
+const reconnect=h("button",{type:"button",class:"pill",hidden:true,onclick:()=>{renewProvider=true;syncKind();providerLogin.focus()}},
+  i18n("ورود دوباره","Sign in again"));
+const forgetProvider=h("button",{type:"button",class:"pill",hidden:true,onclick:async()=>{
+  const kind=localPreset.dataset.kind;
+  const session=exitSession;
+  try{
+    await api("POST",`addons/${kind}/forget`,{});
+    S.provider_sessions[kind]=false;
+    if(session===exitSession)syncKind();
+  }catch(e){if(session===exitSession)$("#exit-error").textContent=e.message}
+}},i18n("حذف نشست ذخیره‌شده","Forget saved session"));
+localPreset.closest("label").after(reconnect,forgetProvider,providerFields);
+let renewProvider=false, preparedProvider="";
+function clearProviderLogin(){
+  providerLogin.value=providerPassword.value=providerOtp.value="";
+}
+dlg.addEventListener("close",()=>{if(!dlg.open)clearProviderLogin()});
+function providerTarget(kind){
+  return editing || (S.exits||[]).find(x=>x.kind===kind&&!x.has_key&&x.enabled&&!liveExit(x.id).up&&x.address===`127.0.0.1:${localPreset.value}`);
+}
+let suggestedLocalName="";
+function updateLocations(kind){
+  if(!localProviders.includes(kind))return;
+  const changed=localPreset.dataset.kind!==kind;
+  const selected=changed?editing?.address?.split(":").pop():localPreset.value;
+  localPreset.dataset.kind=kind;
+  localLabel.textContent=i18n("کشور "+KIND_WORD[kind],KIND_WORD[kind]+" country");
+  const rows=new Map((S.choices[kind]||[]).map(([code,port])=>[port,code]));
+  const exits=(S.exits||[]).filter(x=>x.kind===kind);
+  if(editing&&!exits.some(x=>x.id===editing.id))exits.push(editing);
+  for(const x of exits){
+    const port=Number(x.address.split(":").pop());
+    if(!rows.has(port))rows.set(port,x.region||"");
+  }
+  const options=[];
+  for(const [port,code] of rows){
+    const x=exits.find(x=>x.address===`127.0.0.1:${port}`);
+    const live=x?liveExit(x.id):{};
+    const state=x?exitLabel(x,live):"";
+    const cc=x?.region || (code.startsWith("UK")?"GB":code.slice(0,2));
+    const side=code.startsWith("US-E")?i18n(" شرق"," East"):code.startsWith("US-W")?i18n(" غرب"," West"):"";
+    const tier=kind==="hideroute"&&code&&port>=41101&&port<=41120?(code.endsWith("-FREE")?i18n(" رایگان"," Free"):" Pro"):"";
+    const location=(cc?country(cc):x?.name)+side+tier;
+    const replaceable=!editing&&x?.enabled&&!x.has_key&&!live.up;
+    options.push(h("option",{value:String(port),"data-cc":cc,"data-location":location,disabled:!!x&&x.id!==editing?.id&&!replaceable},
+      [location,cc,state].filter(Boolean).join(" · ")));
+  }
+  const available=options.filter(o=>!o.disabled);
+  if(!available.length)options.unshift(h("option",{value:""},i18n("کشور دیگری موجود نیست","No other country available")));
+  if(localPreset.innerHTML!==options.map(o=>o.outerHTML).join(""))fill(localPreset,options);
+  localPreset.value=available.find(o=>o.value===selected)?.value??available[0]?.value??"";
+}
+localPreset.onchange=()=>syncKind();
 $("#manual-exits summary").textContent=i18n("اتصال دستی · WireGuard، SSH و پروکسی","Manual · WireGuard, SSH and proxies");
 manual.append(h("label",{},h("input",{type:"radio",name:"kind",value:"wireguard"}),
   h("span",{class:"k-art"},art(ART.ssh)),h("b",{},"WireGuard"),h("small",{},".conf")));
@@ -1949,7 +2109,8 @@ function loadWireGuard(x){
     if(!dlg.open||session!==exitSession)return;
     wgOriginal=wgText.value=data.config;
     wgSaved.textContent=i18n("تنظیمات ذخیره‌شده · برای حفظ کلیدهای محرمانه، ******** را تغییر ندهید.","Saved configuration · Leave ******** unchanged to keep your secret keys.");
-    wgText.disabled=wgReplace.disabled=$("#exit-save").disabled=false;
+    wgText.disabled=wgReplace.disabled=false;
+    syncExitSave();
   }).catch(()=>{
     if(dlg.open&&session===exitSession)wgSaved.textContent=i18n("خواندن تنظیمات ناموفق بود. فرم را دوباره باز کنید.","Could not load settings. Reopen the form to retry.");
   });
@@ -1958,6 +2119,8 @@ dlg.addEventListener("close",()=>{wgOriginal=wgText.value=wgFile.value="";});
 for (const el of $$("[data-art]", xf)) el.append(art(ART[el.dataset.art]));
 
 const addons = [
+  ["xproton","Proton","Proton VPN"],
+  ["hideroute","Hide","hide.me"],
   ["psiphon",i18n("سایفون","Psiphon"),i18n("برنامهٔ Psiphon Labs","Psiphon Labs client")],
   ["opera","Opera",i18n("داخلی، بدون دانلود","Built in, no download")],
   ["hola","Hola",i18n("نسخهٔ غیررسمی hola-proxy","Unofficial hola-proxy")]
@@ -1967,18 +2130,18 @@ let exitSession = 0;
 
 function showAddons(selected) {
   fill($("#addon-list"), addons.map(([kind,name,source])=>{
-    const ready = !!S.addons?.[kind];
+    const ready = !!S.addons?.[kind] || preparedProvider===kind || !!S.provider_sessions?.[kind];
     const busy = installing === kind;
     const action = kind==="opera" ? i18n("فعال‌سازی","Activate") : i18n("نصب","Install");
     const image = h("span",{class:"k-art","aria-hidden":"true"},art(ART[kind] || ART.opera));
     if (ready) return h("label",{},
       h("input",{type:"radio",name:"kind",value:kind,checked:kind===selected}),
-      image,h("b",{},name),h("small",{class:"addon-ready"},kind==="opera"?i18n("فعال","Active"):i18n("نصب شده","Installed")));
+      image,h("b",{},name),h("small",{class:"addon-ready"},S.provider_sessions?.[kind]?i18n("نشست ذخیره شد","Session saved"):!S.addons?.[kind]?i18n("ورود به حساب","Sign in"):kind==="opera"?i18n("فعال","Active"):i18n("نصب شده","Installed")));
     return h("div",{class:"addon-off"},image,h("b",{},name),h("small",{},source),
       h("button",{type:"button",class:"pill","aria-label":action+" "+name,disabled:!!installing,
         onclick:()=>installAddon(kind,name)},busy?i18n("در حال آماده‌سازی…","Preparing\u2026"):action));
   }));
-  $("#exit-save").disabled=!!installing && !editing;
+  syncExitSave();
 }
 
 async function installAddon(kind,name) {
@@ -1990,9 +2153,13 @@ async function installAddon(kind,name) {
   showAddons(selected);
   message.textContent=kind==="opera"?i18n("در حال فعال‌سازی Opera…","Activating Opera\u2026"):i18n("در حال دریافت و بررسی فایل ","Downloading and checking ")+name+i18n(" روی سرور…"," on server\u2026");
   try {
-    await api("POST","addons/"+kind+"/install",{});
-    S.addons={...S.addons,[kind]:true};
-    if (session===exitSession) message.textContent=name+i18n(" آماده است. برای ساخت خروجی، تنظیمات را انتخاب کنید و «افزودن» را بزنید."," is ready. Choose settings and click Add.");
+    const installed=await api("POST","addons/"+kind+(localProviders.includes(kind)?"/prepare":"/install"),{});
+    if(installed?.locations){
+      S.choices[kind]=installed.locations;
+      if(session===exitSession)preparedProvider=kind;
+    }else S.addons={...S.addons,[kind]:true};
+    if (session===exitSession) message.textContent=installed?.locations?"":name+
+      i18n(" آماده است. برای ساخت خروجی، تنظیمات را انتخاب کنید و «افزودن» را بزنید."," is ready. Choose settings and click Add.");
   } catch(e) {
     if (session===exitSession) message.textContent=e.message;
     else toast(e.message,true);
@@ -2000,7 +2167,7 @@ async function installAddon(kind,name) {
     installing="";
     if (editing) return;
     const current=xf.querySelector("[name=kind]:checked")?.value;
-    const selectNew=session===exitSession && S.addons?.[kind] && current===selected;
+    const selectNew=session===exitSession && (S.addons?.[kind]||preparedProvider===kind) && current===selected;
     showAddons(selectNew?kind:current);
     if (selectNew) {
       syncKind();
@@ -2011,11 +2178,31 @@ async function installAddon(kind,name) {
 
 function syncKind() {
   const kind = editing?.kind || xf.querySelector("[name=kind]:checked")?.value || "";
+  const local=localProviders.includes(kind);
+  localPreset.disabled=!local;
+  if(local)updateLocations(kind);
+  const saved=local&&!!S.provider_sessions?.[kind];
+  const credentials=local&&(renewProvider||(!saved&&(!editing?.has_key||editing.address!==`127.0.0.1:${localPreset.value}`)));
+  forgetProvider.hidden=!saved;
+  reconnect.hidden=!local||credentials;
+  providerFields.hidden=!credentials;
+  providerLogin.disabled=providerPassword.disabled=!credentials;
+  providerLogin.required=providerPassword.required=credentials;
+  providerOtp.closest("label").hidden=providerOtp.disabled=!credentials||kind!=="xproton";
+  const proton=kind==="xproton";
+  providerTitle.textContent=proton?i18n("حساب Proton","Proton account"):i18n("حساب hide.me","hide.me account");
+  providerSignup.href=proton?"https://account.protonvpn.com/signup?plan=free":"https://member.hide.me/user/register";
+  providerSignup.textContent=i18n("ثبت‌نام در ","Sign up for ")+(proton?"Proton VPN":"hide.me")+" ↗";
+  if(!credentials)clearProviderLogin();
+  $("#exit-save").textContent=credentials?i18n("ورود و اتصال","Sign in and connect"):editing?i18n("ذخیره","Save"):i18n("افزودن","Add");
   for (const el of $$("[data-for]", xf)) el.hidden = !el.dataset.for.split(" ").includes(kind);
-  if (!editing && (!xf.name.value || autoNames().includes(xf.name.value))) xf.name.value = autoName(kind);
+  if (!editing && (!xf.name.value || xf.name.value===suggestedLocalName || autoNames().includes(xf.name.value))) xf.name.value = autoName(kind);
+  suggestedLocalName=local?autoName(kind):"";
+  showExitNameIssue(exitNameIssue());
 }
 // A new exit's suggested name, from its kind and region.
 function autoName(kind) {
+  if(localProviders.includes(kind))return [KIND_WORD[kind],localPreset.selectedOptions[0]?.dataset.location].filter(Boolean).join(" ");
   if(kind==="wireguard"||kind==="proton")return KIND_WORD[kind];
   if (kind === "hola") return "Hola " + country(xf.hola_region.value);
   if (kind === "opera") return "Opera " + OPERA_WORD[xf.opera_region.value];
@@ -2023,7 +2210,7 @@ function autoName(kind) {
   return { warp: "WARP", socks5: "SOCKS5", http: "HTTP", direct4: i18n("IPv4 سرور","Server IPv4"), direct6: i18n("IPv6 سرور","Server IPv6"), ssh: "SSH" }[kind] || "";
 }
 function autoNames() {
-  return ["WireGuard","WARP", "SOCKS5", "HTTP", i18n("IPv4 سرور","Server IPv4"), i18n("IPv6 سرور","Server IPv6"), "SSH", i18n("سایفون","Psiphon"),
+  return ["Proton","Hide","WireGuard","WARP", "SOCKS5", "HTTP", i18n("IPv4 سرور","Server IPv4"), i18n("IPv6 سرور","Server IPv6"), "SSH", i18n("سایفون","Psiphon"),
     ...Array.from(xf.hola_region.options, o=>"Hola "+country(o.value)),
     ...Object.values(OPERA_WORD).map((r) => "Opera " + r), ...(S ? S.choices.psiphon : []).filter(Boolean).map((c) => i18n("سایفون ","Psiphon ") + country(c))];
 }
@@ -2035,10 +2222,18 @@ function fillCountries() {
 }
 function openExit(x) {
   exitSession++;
+  exitSaving=false;
   editing = x || null;
+  renewProvider=false;
+  preparedProvider="";
+  clearProviderLogin();
   xf.reset();
+  delete localPreset.dataset.kind;
+  suggestedLocalName="";
   loadWireGuard(x);
   $("#exit-error").textContent = "";
+  $("#exit-name-error").textContent="";
+  xf.name.removeAttribute("aria-invalid");
   $("#exit-dialog-title").textContent = x ? i18n("ویرایش ","Edit ") + x.name : i18n("افزودن خروجی","Add exit");
   $("#exit-save").textContent = x ? i18n("ذخیره","Save") : i18n("افزودن","Add");
   $("#kind-field").hidden = !!x;
@@ -2051,7 +2246,7 @@ function openExit(x) {
   xf.pass.placeholder = xf.license.placeholder = "";
   xf.key.placeholder = "OpenSSH private key";
   if (x) {
-    xf.name.value = x.name;
+    xf.name.value = x.originalName ?? x.name;
     xf.address.value = x.address || "";
     xf.user.value = x.user || "";
     if (x.kind === "opera") xf.opera_region.value = x.region || "EU";
@@ -2065,18 +2260,50 @@ function openExit(x) {
   dlg.showModal();
   dlg.scrollTop=0;
 }
-xf.addEventListener("change", (ev) => { if (["kind", "opera_region", "psiphon_region","hola_region"].includes(ev.target.name)) syncKind(); });
+const exitNameKey=s=>(s??"").trim().normalize("NFKC").toLowerCase().replace(/[يى]/g,"ی").replace(/ك/g,"ک").replace(/ß/g,"ss").replace(/ς/g,"σ").normalize("NFKC");
+function exitNameIssue(){
+  const name=xf.name.value;
+  if(!name.trim())return i18n("نام گذرگاه نمی‌تواند خالی باشد.","Exit name cannot be empty.");
+  const key=exitNameKey(name);
+  if(S.exits.some(x=>x.id!==editing?.id && exitNameKey(x.originalName??x.name)===key)){
+    if(editing && name===(editing.originalName??editing.name))return "";
+    return i18n("این نام قبلاً ثبت شده؛ لطفاً نام متفاوتی انتخاب کنید","This name already exists. Choose a different name.");
+  }
+  return "";
+}
+function showExitNameIssue(issue,focus=false){
+  $("#exit-name-error").textContent=issue;
+  if(issue)xf.name.setAttribute("aria-invalid","true");else xf.name.removeAttribute("aria-invalid");
+  syncExitSave();
+  if(issue&&focus){xf.name.focus();toast(issue,true)}
+}
+function syncExitSave(){
+  const loading=editing && ["wireguard","proton"].includes(editing.kind) && wgText.disabled;
+  $("#exit-save").disabled=exitSaving || !!loading || (!!installing&&!editing) || !!exitNameIssue();
+}
+xf.name.addEventListener("input",()=>showExitNameIssue(exitNameIssue()));
+xf.name.addEventListener("blur",()=>showExitNameIssue(exitNameIssue()));
+xf.addEventListener("change", (ev) => {
+  if(ev.target.name==="kind"){renewProvider=false;clearProviderLogin()}
+  if (["kind", "opera_region", "psiphon_region","hola_region"].includes(ev.target.name)) syncKind();
+});
 xf.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  const nameIssue=exitNameIssue();
+  if(nameIssue){showExitNameIssue(nameIssue,true);return}
   const kind = editing?.kind || xf.querySelector("[name=kind]:checked").value;
   const body = { kind, name: xf.name.value.trim() };
+  if(localProviders.includes(kind)){
+    if(!localPreset.value)return;
+    body.address="127.0.0.1:"+localPreset.value;
+    body.region=localPreset.selectedOptions[0].dataset.cc;
+  }
   if(kind==="wireguard"||kind==="proton"){
     if(wgText.disabled||!wgText.value.trim()){
       $("#exit-error").textContent=i18n("فایل یا متن تنظیمات لازم است.","Choose a file or paste a configuration.");return;
     }
     if(wgText.value.trim()&&wgText.value!==wgOriginal)body.key=wgText.value.trim();
   }
-  if(editing?.originalName && body.name===editing.name)body.name=editing.originalName;
   if (kind === "socks5" || kind === "http" || kind === "ssh") {
     body.address = xf.address.value.trim();
     body.user = xf.user.value.trim();
@@ -2088,18 +2315,50 @@ xf.addEventListener("submit", async (ev) => {
   if (kind === "hola") body.region = xf.hola_region.value;
   if (kind === "warp" && (xf.license.value || !editing)) body.license = xf.license.value.trim();
   const btn = $("#exit-save");
-  btn.disabled = true;
+  const connect=localProviders.includes(kind)&&(!providerFields.hidden||!editing?.has_key||editing.address!==body.address);
+  const session=exitSession;
+  const original=btn.textContent;
+  let nameConflict=false;
+  exitSaving=true;syncExitSave();
   try {
-    if (editing) await api("PUT", "exits/" + editing.id, body);
+    if(connect){
+      if(location.protocol!=="https:")throw Error(i18n("ورود به حساب فقط با HTTPS امکان‌پذیر است.","HTTPS is required to sign in."));
+      const target=providerTarget(kind);
+      btn.textContent=i18n("در حال اتصال و آزمایش…","Connecting and testing…");
+      $("#exit-error").textContent="";
+      const auth=providerFields.hidden?{reuse:true}:{login:providerLogin.value.trim(),
+        password:providerPassword.value,otp:kind==="xproton"?providerOtp.value:""};
+      const payload={...body,id:target?.id||"",...auth};
+      let result=await api("POST",`addons/${kind}/install`,payload);
+      if(result?.confirm_shared){
+        if(session!==exitSession||!dlg.open||!confirm(i18n(
+          "گذرگاه دیگری از این سرویس فعال است. اگر حساب فقط یک اتصال را پشتیبانی کند، اتصال قبلی ممکن است قطع شود. ادامه می‌دهید؟",
+          "Another exit uses this provider. A single-device account may disconnect the previous exit. Continue?")))return;
+        result=await api("POST",`addons/${kind}/install`,{...payload,confirm_shared:true});
+      }
+      if(!result?.connected)throw Error(i18n("اتصال تأیید نشد","Connection not verified"));
+      S.addons[kind]=true;
+      (S.provider_sessions??={})[kind]=true;
+    }else if (editing) await api("PUT", "exits/" + editing.id, body);
     else await api("POST", "exits", body);
+    if(session!==exitSession)return;
     dlg.close();
-    toast(editing ? i18n("ذخیره شد","Saved") : i18n("اضافه شد؛ تستش شروع شد","Added. Testing now."));
+    toast(connect?i18n("اتصال تأیید و ذخیره شد","Connection verified and saved"):editing ? i18n("ذخیره شد","Saved") : i18n("اضافه شد؛ تستش شروع شد","Added. Testing now."));
     await refresh(true);
     poll();
   } catch (e) {
-    $("#exit-error").textContent = e.message;
+    if(session===exitSession){
+      if(e.message===i18n("این نام قبلاً ثبت شده؛ لطفاً نام متفاوتی انتخاب کنید","This name already exists. Choose a different name.")){
+        nameConflict=true;
+        showExitNameIssue(e.message,true);
+      }else $("#exit-error").textContent = e.message;
+    }
   } finally {
-    btn.disabled = false;
+    if(session===exitSession){
+      if(connect&&!nameConflict)providerPassword.value=providerOtp.value="";
+      btn.textContent=original;
+      exitSaving=false;syncExitSave();
+    }
   }
 });
 
@@ -2113,8 +2372,15 @@ for (const d of $$("dialog")) {
 /* ============================ start ============================ */
 
 async function start() {
+  $("#startup").textContent=i18n("در حال دریافت وضعیت…","Loading status…");
   try { await refresh(true); }
-  catch { showLogin(); return; }
+  catch {
+    const signedOut=!$("#login").hidden && !$("#login-form").hasAttribute("aria-busy");
+    showLogin();
+    if(!signedOut)$("#login-error").textContent=i18n("دریافت وضعیت ممکن نشد. اتصال را بررسی و دوباره تلاش کنید.","Could not load status. Check the connection and try again.");
+    return;
+  }
+  $("#startup").hidden=true;
   $("#login").hidden = true;
   $("#app").hidden = false;
   route();

@@ -315,6 +315,9 @@ html:root .shell .top .tabs a[aria-current=page],.top #check-now {
 #manual-exits summary {cursor:pointer;color:var(--gilt);padding:4px 0}
 #kind-field .kinds {grid-template-columns:repeat(3,minmax(0,1fr))}
 #kind-field .kinds>* {min-width:0;overflow-wrap:anywhere}
+.provider-heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+.provider-signup {color:var(--gold, #f6cd86);font-size:.88rem;text-underline-offset:4px;line-height:2}
+.provider-signup:hover,.provider-signup:focus-visible {color:inherit}
 .addon-off {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:3px 8px;padding:10px;border:1px dashed var(--card-edge);border-radius:10px}
 .addon-off b {font-size:.92rem}
 .addon-off button {grid-column:1/-1;width:100%;margin-top:6px;min-height:36px;padding:4px;font-size:.81rem}

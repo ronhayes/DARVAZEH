@@ -65,12 +65,15 @@ pub async fn new(e: &Exit, o: &Options) -> Result<Arc<dyn Dialer>, String> {
         }
         config::DIRECT4 => Ok(Arc::new(Direct { family: 4 })),
         config::DIRECT6 => Ok(Arc::new(Direct { family: 6 })),
-        config::WG | config::PROTON => warp::start_conf(&e.key).await,
+        _ if e.tunnel() => warp::start_conf(&e.key).await,
         config::WARP => match &e.account {
             None => Err("no WARP account yet".into()),
             Some(a) => warp::start(a).await,
         },
-        config::SOCKS5 => Ok(Arc::new(Socks5 {
+        config::XPROTON | config::HIDEROUTE if !e.address.parse::<std::net::SocketAddrV4>()
+            .is_ok_and(|a| *a.ip()==std::net::Ipv4Addr::LOCALHOST && a.port()!=0) =>
+            Err("Local provider requires 127.0.0.1:port".into()),
+        config::SOCKS5 | config::XPROTON | config::HIDEROUTE => Ok(Arc::new(Socks5 {
             addr: e.address.clone(),
             user: e.user.clone(),
             pass: e.pass.clone(),
@@ -216,7 +219,10 @@ struct Socks5 {
 
 #[async_trait]
 impl Dialer for Socks5 {
-    async fn dial(&self, _network: &str, addr: &str) -> io::Result<BoxStream> {
+    async fn dial(&self, network: &str, addr: &str) -> io::Result<BoxStream> {
+        if network == "udp" {
+            return Err(io::Error::new(io::ErrorKind::Unsupported,"SOCKS5 exit supports TCP only"));
+        }
         let fut = async {
             let res = if self.user.is_empty() {
                 tokio_socks::tcp::Socks5Stream::connect(self.addr.as_str(), addr).await
@@ -241,6 +247,7 @@ impl Dialer for Socks5 {
 
     fn close(&self) {}
 }
+
 
 // ---------------------------------------------------------------- http proxy
 

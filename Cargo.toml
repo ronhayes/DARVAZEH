@@ -1,6 +1,6 @@
 [package]
 name = "darvazeh"
-version = "1.2.0"
+version = "1.2.0-dev"
 edition = "2021"
 rust-version = "1.85"
 description = "DARVAZEH: free exits (WARP, the server's own IPv4/IPv6, any proxy) for AI services"
@@ -50,6 +50,8 @@ smoltcp = { version = "0.14", default-features = false, features = ["std", "log"
 md5 = "0.8"
 sha1 = "0.11"
 url = "2.5"
+unicode-normalization = "0.1"
+unicode-casefold = "0.2"
 
 [build-dependencies]
 flate2 = "1"

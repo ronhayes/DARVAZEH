@@ -1251,4 +1251,3 @@ fn lookup(expr: &str, is_ip: bool) -> Result<Arc<Collection>, String> {
     cache.lock().unwrap().insert(key, c.clone());
     Ok(c)
 }
-

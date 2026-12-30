@@ -96,6 +96,12 @@ impl App {
     }
 
     fn state(&self, c: &Config) -> Value {
+        let live=self.eng.snapshot();
+        let locations=crate::telegram::names::locations(c,&live);
+        let labels=|en|{
+            let names=crate::telegram::names::Names::new(c,&locations,en);
+            json!({"exits":names.exits,"events":live.events.iter().map(|v|names.panel_event(v)).collect::<Vec<_>>()})
+        };
         let exits:Vec<_>=c.exits.iter().map(|x|json!({"id":x.id,"kind":x.kind,"name":x.name,"enabled":x.enabled,"recover_ip":x.recover_ip,"address":x.address,"user":x.user,"region":x.region,"has_pass":!x.pass.is_empty(),"has_key":!x.key.is_empty(),"license":!x.license.is_empty(),"plus":x.account.as_ref().is_some_and(|a|a.plus)})).collect();
         let mut server = json!({"address":"127.0.0.1","port":c.proxy.port});
         if !c.proxy.user.is_empty() {
@@ -111,15 +117,23 @@ impl App {
         json!({"version":crate::VERSION,"update":update_status(),"exits":exits,"services":c.services,"proxy":c.proxy,"user":c.panel.user,
         "resources":self.eng.monitor.resources(),"certificate":self.certificates.status(),
         "panel_address":{"port":c.panel.port,"path":c.panel.path},
-        "live":self.eng.snapshot(),"conns":self.count.load(Ordering::Relaxed),
+        "live":live,"display":{"fa":labels(false),"en":labels(true)},"conns":self.count.load(Ordering::Relaxed),
         "host":{"hostname":std::env::var("COMPUTERNAME").or_else(|_|std::fs::read_to_string("/etc/hostname")).unwrap_or_default().trim(),"xui":exists("/usr/local/x-ui")||exists("/etc/x-ui/x-ui.db"),"neotunnel":exists("/etc/neotunnel")||exists("/usr/local/bin/neotunnel")},
         "snippet":{"outbound":{"tag":"darvazeh","protocol":"socks","settings":{"servers":[server]}},"rule":{"type":"field","outboundTag":"darvazeh","domain":domains}},
+        "provider_sessions":{
+            "xproton":crate::addons::signed_in(self.eng.data_dir(),config::XPROTON,&c.panel.key),
+            "hideroute":crate::addons::signed_in(self.eng.data_dir(),config::HIDEROUTE,&c.panel.key)
+        },
         "addons":{
+            "xproton":c.exits.iter().any(|x|x.kind==config::XPROTON && x.tunnel()),
+            "hideroute":c.exits.iter().any(|x|x.kind==config::HIDEROUTE && x.tunnel()),
             "opera":crate::addons::ready(self.eng.data_dir(),c,config::OPERA),
             "psiphon":crate::addons::ready(self.eng.data_dir(),c,config::PSIPHON),
             "hola":crate::addons::ready(self.eng.data_dir(),c,config::HOLA)
         },
-        "choices":{"opera":crate::opera::REGIONS,"psiphon":crate::psiphon::COUNTRIES},
+        "choices":{"opera":crate::opera::REGIONS,"psiphon":crate::psiphon::COUNTRIES,
+            "xproton":crate::addons::locations(self.eng.data_dir(),config::XPROTON),
+            "hideroute":crate::addons::locations(self.eng.data_dir(),config::HIDEROUTE)},
         "settings":{"smart":c.smart,"check_minutes":c.check_minutes,"same_country":c.same_country,"auto_rotate":c.auto_rotate,"rotate_hourly":c.rotate_hourly,"other":c.other}})
     }
     fn network(&self, c: &Config) -> Value {
@@ -261,7 +275,7 @@ async fn handle(
                 ("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
                 ("permissions-policy","camera=(), microphone=(), geolocation=()"),
                 ("x-content-type-options", "nosniff"),
-                ("cache-control", if file == "index.html" || file.ends_with(".js") { "no-cache" } else { "private" }),
+                ("cache-control", if file == "index.html" || file.ends_with(".js") || file.ends_with(".css") { "no-store" } else { "private" }),
                 ("referrer-policy", "no-referrer"),
                 ("vary", "Accept-Encoding"),
                 ("content-encoding", if gzip { "gzip" } else { "identity" }),
@@ -463,6 +477,9 @@ async fn handle(
                 .into_response();
         }
     }
+    if !local && !tls && api.starts_with("addons/") && input.get("password").is_some(){
+        return error(403,"HTTPS required");
+    }
     let mut res = match a.api(method.as_str(), api, input).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => error(
@@ -615,13 +632,22 @@ impl App {
                 if chat.is_empty() || chat==self.store.get().controls.chat{
                     crate::scheduled_backup::clear(e.data_dir()).map_err(|_|"Cannot disable scheduled backups")?;
                 }
-                e.bot.revoke(text(&v,"chat"));
+                e.bot.revoke(text(&v,"chat"))?;
                 return Ok(ok)
+            }
+            ("POST", ["telegram-check"]) => {
+                let c=self.store.get();
+                crate::controls::bot_check(&c.controls).await?;
+                return Ok(json!({"paired":e.bot.owner_paired(&c.controls),"enabled":c.controls.telegram&&c.controls.bot_admin}))
             }
             ("POST", ["telegram-test"]) => {
                 let c=self.store.get();
                 if !c.controls.telegram{return Err("Telegram disabled".into())}
-                crate::controls::send(&c.controls,crate::telegram::tr(&c.controls,"✅ پیام آزمایشی دروازه","✅ DARVAZEH test notification")).await?;
+                crate::controls::bot_check(&c.controls).await?;
+                let mut display=c.controls.clone();
+                crate::telegram::localize(e.data_dir(),&mut display,&c.controls.chat);
+                crate::controls::send_as(&display,crate::telegram::tr(&display,"✅ پیام آزمایشی دروازه","✅ DARVAZEH test notification"),
+                    false,"",None,crate::telegram::simple(e.data_dir(),&display),None).await?;
                 return Ok(ok)
             }
             ("GET", ["exits", id, "wireguard"]) => {
@@ -648,6 +674,51 @@ impl App {
             }
             ("GET", ["routing"]) => return Ok(self.network(&self.store.get())),
             ("POST", ["check"]) => e.check_now(),
+            ("POST", ["addons", kind, action]) if matches!(*kind,config::XPROTON|config::HIDEROUTE)
+                && matches!(*action,"prepare"|"install"|"forget") => {
+                let _guard=crate::addons::LOGIN.try_lock().map_err(|_|"راه‌اندازی دیگری در حال انجام است")?;
+                let mut cfg=self.store.get();
+                if *action=="forget"{
+                    crate::addons::forget(e.data_dir(),kind,&cfg.panel.key)?;
+                    return Ok(ok);
+                }
+                if *action=="prepare"{
+                    crate::addons::prepare(e.data_dir(),&cfg,kind).await?;
+                    let locations=crate::addons::locations(e.data_dir(),kind);
+                    return Ok(json!({"locations":locations}))
+                }
+                let id=text(&v,"id");
+                let previous=if id.is_empty(){None}else{
+                    Some(cfg.exit(id).filter(|x|x.kind==*kind).ok_or("Invalid exit")?.clone())
+                };
+                let mut x=previous.clone().unwrap_or_else(||config::Exit{
+                    id:cfg.new_exit_id(kind),kind:kind.to_string(),..Default::default()
+                });
+                x.name=text(&v,"name").trim().into();
+                if x.name.is_empty() || x.name.chars().count()>40{return Err("نام گذرگاه معتبر نیست".into())}
+                let reservation=self.store.reserve_exit_name(&x.id,&x.name)?;
+                return reservation.scope(async {
+                crate::addons::prepare(e.data_dir(),&cfg,kind).await?;
+                let locations=crate::addons::locations(e.data_dir(),kind);
+                let address=text(&v,"address");
+                let (code,_)=locations.iter().find(|(_,p)|address==format!("127.0.0.1:{p}"))
+                    .ok_or("کشور انتخاب‌شده معتبر نیست")?;
+                let region=match code.split('-').next().unwrap_or(""){"UK"=>"GB",other=>other};
+                x.enabled=true;
+                x.region=region.into();
+                x.address=address.into();
+                if let Some(old)=cfg.exit_mut(&x.id){*old=x.clone()}else{cfg.exits.push(x.clone())}
+                cfg.validate()?;
+                if v["reuse"]==true && v["confirm_shared"]!=true && crate::addons::signed_in(e.data_dir(),kind,&cfg.panel.key) && crate::addons::competing_exit(&cfg,&x){
+                    return Ok(json!({"confirm_shared":true}));
+                }
+                x.key=crate::addons::provision(e.data_dir(),kind,code,&v,&cfg.panel.key).await?;
+                let response=json!({"id":x.id,"connected":true});
+                e.activate_provider(x.clone(),previous,&cfg.panel.key).await?;
+                crate::addons::bind_hide(e.data_dir(),&x,&cfg.panel.key);
+                Ok(response)
+                }).await;
+            }
             ("POST", ["addons", kind, "install"]) => {
                 let cfg = self.store.get();
                 crate::addons::install(e.data_dir(), &cfg, kind).await?;
@@ -787,6 +858,9 @@ impl App {
             _ => {
                 if m == "POST" && path == "exits" {
                     let kind = text(&v, "kind");
+                    if matches!(kind,config::XPROTON|config::HIDEROUTE){
+                        return Err("ابتدا با حساب ارائه‌دهنده وارد شوید".into());
+                    }
                     if matches!(kind, config::PSIPHON | config::HOLA | config::OPERA)
                         && !crate::addons::ready(e.data_dir(), &self.store.get(), kind)
                     {
@@ -892,6 +966,11 @@ pub(crate) fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Val
                 c.exit_mut(p[1]).ok_or("exit not found")?
             };
             let old = x.address.clone();
+            if matches!(x.kind.as_str(),config::XPROTON|config::HIDEROUTE)
+                && (v["address"].as_str().is_some_and(|a|a!=x.address)
+                    || v["region"].as_str().is_some_and(|r|r!=x.region)){
+                return Err("برای تغییر کشور دوباره وارد حساب شوید".into());
+            }
             for (k, d) in [
                 ("name", &mut x.name),
                 ("address", &mut x.address),
@@ -904,9 +983,7 @@ pub(crate) fn edit(c: &mut Config, m: &str, p: &[&str], v: &Value, out: &mut Val
                 }
             }
             x.name = x.name.trim().into();
-            if x.name.is_empty() {
-                x.name = x.kind.to_uppercase()
-            }
+            if x.name.is_empty() {return Err(config::EMPTY_EXIT_NAME.into())}
             x.region = x.region.trim().to_uppercase();
             if x.kind == "opera" && x.region.is_empty() {
                 x.region = "EU".into()

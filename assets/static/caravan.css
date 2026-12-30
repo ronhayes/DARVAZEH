@@ -327,6 +327,32 @@ body::before {background-size:152px;opacity:.025}
   #view .dashboard-dials .gauge {max-width:190px}
 }
 
+/* The monitor keeps its navigation above the live readings. */
+#view .desk-observe .desk-title {min-height:0;display:flex;flex-direction:row;align-items:center;margin:0}
+#view .desk-observe .desk-title .hall-caption {width:57%;padding:10px 18px;justify-content:start}
+#view .desk-observe .hall-heading h1 {font-size:1.25rem}
+html[dir] #view .desk-observe .desk-title img.hall-art {position:absolute;inset-block:0;inset-inline-end:0;inset-inline-start:auto;width:44%;height:100%;object-fit:cover}
+#view .desk-observe>.control-nav {padding:4px;gap:4px;margin:0;position:static}
+#view .desk-observe>.control-nav button {min-width:0;min-height:40px;padding:5px;line-height:1.35;justify-content:center}
+#view .desk-observe .live-rates {padding-block:6px}
+#view .desk-observe .resource-panel {margin:8px 0 0}
+#view .desk-observe .instruments {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#view .desk-observe .gauge-card {padding:8px}
+#view .desk-observe .gauge {max-width:148px;margin-top:0}
+#view .desk-observe .card-title {font-size:.9rem}
+#view .desk-observe .dial-caption {font-size:.75rem;gap:2px}
+#view .desk-observe .dial-caption::before,#view .desk-observe .dial-caption::after {display:none}
+@media(max-width:600px){
+  #view .desk-observe>.control-nav button {font-size:.8rem}
+  #view .desk-observe>.control-nav button svg {display:none}
+  #view .desk-observe .hall-heading {gap:4px}
+  #view .desk-observe .instruments {gap:4px}
+  #view .desk-observe .gauge-card {padding:9px 4px;justify-content:start}
+  #view .desk-observe .card-title {font-size:.75rem}
+  #view .desk-observe .gauge-num {font-size:.76rem}
+  #view .desk-observe .dial-caption {font-size:.7rem;line-height:1.35}
+}
+
 /* The atlas sets the height, including its expanded exit details. */
 @media(min-width:1000px){
   #view .road-atlas {align-items:stretch}

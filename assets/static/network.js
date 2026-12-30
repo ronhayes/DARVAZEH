@@ -124,7 +124,7 @@ function networkPanel(section){
             netButton(i18n("ویرایش دالان","Edit lane"),()=>{editLaneID=listener.ID;location.hash="#lanes";})),
           !profile.Fixed&&editor.manual,
           shared&&fold(i18n("دسته‌ها و مسیر پیش‌فرض","Categories and default"),editor.categories),
-          !profile.Fixed&&fold(i18n("ورود و خروج فایل قوانین","Import and export rules"),tools),
+          !profile.Fixed&&tools,
           fold(i18n("آمار قوانین","Rule statistics"),stats.node))],
         ["test",i18n("آزمایش مسیر","Test route"),h("div",{class:"stack"},test.node,fold(i18n("آزمایش گروهی","Batch test"),bulk.node))]
       ].filter(Boolean);

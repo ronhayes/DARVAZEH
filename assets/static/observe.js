@@ -173,10 +173,10 @@ function viewObserve(){
     [i18n("اتصال‌های فعال","Active connections"),"paths",netCard(i18n("اتصال‌های فعال","Active connections"),flowCount,h("div",{class:"usage-filters"},netField(i18n("جست‌وجوی مقصد، پورت یا خروجی","Search destination, port or exit"),query),netField(i18n("خروجی","Exit"),flowExit)),msg,flows,
       netNote(i18n("مقصد اتصال فقط در حافظه می‌ماند. بستن اتصال، مانع اتصال دوبارهٔ برنامه نمی‌شود.","Destinations are held in memory only. Disconnected apps can reconnect.")))],
     [i18n("تاریخچهٔ IP","IP history"),"dns",netCard(i18n("تغییر نشانی خروجی","Exit IP changes"),netField(i18n("گذرگاه","Exit"),ipExit),ipRows,
-      netNote(i18n("تا ۵۰۰ تغییر آخر در زمان آزمون موفق گذرگاه‌ها ثبت می‌شود.","Up to 500 recent IP changes from successful checks.")))],
+      netNote(i18n("تا ۵۰۰ تغییر IP خروجی ثبت می‌شود. در WireGuard این نشانی را سایت مقصد می‌بیند و ممکن است با همان سرور تغییر کند. دروازه IP وایرگارد را تعویض نمی‌کند.","Up to 500 observed exit IP changes. A WireGuard provider may use different public IPs on the same server. DARVAZEH does not rotate WireGuard IPs.")))],
     [i18n("سرعت و انتخاب مسیر","Speed and routing"),"layers",h("div",{class:"stack"},
       netCard(i18n("آزمون سرعت","Speed test"),netField(i18n("گذرگاه آزمون","Test exit"),speedExit),
-        netNote(i18n("آزمون با Cloudflare حدود ۱ مگابایت دریافت و ۲۵۶ کیلوبایت ارسال دارد. زمان برقراری اتصال نیز در سرعت محاسبه می‌شود.","Tests with Cloudflare download about 1 MB and upload 256 KB. Results include connection time.")),netRow(speed),speedOut,quality),
+        netNote(i18n("آزمون با Cloudflare در سه اتصال ۳ مگابایت دریافت و در دو اتصال ۵۱۲ کیلوبایت ارسال می‌کند. زمان برقراری اتصال نیز محاسبه می‌شود.","The Cloudflare test downloads 3 MiB across three connections and uploads 512 KiB across two. Results include connection time.")),netRow(speed),speedOut,quality),
       netCard(i18n("انتخاب هوشمند مسیر","Smart routing"),netNote(i18n("فقط برای سرویس‌های خودکار؛ انتخاب ثابت و فهرست اولویت حفظ می‌شوند. تأخیر سرویس، پایداری آزمون‌ها و سرعت ثبت‌شده در ۲۴ ساعت گذشته ملاک‌اند. برای تغییر در یک کشور، مسیر تازه باید بیش از ۲۰٪ امتیاز بهتری بگیرد.","Only automatic routes change. Pins and priorities are preserved. Scoring uses latency, reliability and speed over 24 hours. Switching within a country requires a score improvement above 20%.")),
         netRow(smart),smartOut))],
     [i18n("عیب‌یابی","Diagnostics"),"test",diagnosticTool()]

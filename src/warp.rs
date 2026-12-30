@@ -614,7 +614,26 @@ impl Dialer for WarpDialer {
                 dns = self.open(SocketAddr::new(server,53),true).await?;
                 dns.write_all(&query).await?;
             }
-            dns.read(&mut buf).await
+            // Keep the original deadline and resolver. Some peers drop UDP
+            // responses but still serve DNS over TCP inside the tunnel.
+            let tcp_lookup=async {
+                let mut stream=self.open(SocketAddr::new(server,53),false).await?;
+                let mut frame=(query.len() as u16).to_be_bytes().to_vec();
+                frame.extend_from_slice(&query);
+                stream.write_all(&frame).await?;
+                let len=stream.read_u16().await? as usize;
+                if !(query.len()..=2048).contains(&len){return Err(other("Invalid DNS length"))}
+                let mut answer=vec![0;len];
+                stream.read_exact(&mut answer).await?;
+                Ok::<_,io::Error>(answer)
+            };
+            tokio::select!{
+                result=dns.read(&mut buf)=>result,
+                Ok(answer)=tcp_lookup=>{
+                    buf[..answer.len()].copy_from_slice(&answer);
+                    Ok(answer.len())
+                }
+            }
         }).await.map_err(|_| {
             if self.last_handshake().is_none() {
                 other("پاسخی به برقراری تونل WireGuard نرسید")
@@ -1063,4 +1082,3 @@ fn handle_tcp_connect(
         tail: bytes::Bytes::new(),
     })
 }
-

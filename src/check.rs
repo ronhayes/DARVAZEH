@@ -313,6 +313,8 @@ pub async fn trace_exit(dial: &dyn Dialer, timeout: Duration) -> Result<Trace, S
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Result_ {
+    #[serde(skip)]
+    pub ip_blocked: bool,
     pub state: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
@@ -331,6 +333,7 @@ pub async fn service(dial: &dyn Dialer, probes: &[Probe]) -> CheckResult {
 pub async fn service_with_limit(dial:&dyn Dialer,probes:&[Probe],max_body:usize)->CheckResult {
     let start = Instant::now();
     let mut r = CheckResult {
+        ip_blocked: false,
         state: OK.into(),
         detail: String::new(),
         ms: 0,
@@ -349,6 +352,7 @@ pub async fn service_with_limit(dial:&dyn Dialer,probes:&[Probe],max_body:usize)
                 r.detail = a.detail;
             }
             CHALLENGE => {
+                r.ip_blocked |= explicit_ip_block(a.code, &a.text);
                 if r.state != GEO {
                     r.state = CHALLENGE.into();
                     r.detail = a.detail;
@@ -364,6 +368,15 @@ pub async fn service_with_limit(dial:&dyn Dialer,probes:&[Probe],max_body:usize)
     r.ms = start.elapsed().as_millis() as i64;
     r
 }
+
+fn explicit_ip_block(code: i64, text: &str) -> bool {
+    if code != 403 { return false; }
+    static BLOCK: OnceLock<regex::Regex> = OnceLock::new();
+    BLOCK.get_or_init(|| regex::Regex::new(
+        r#"(?i)\b(?:your|this|the client) ip(?: address)? (?:is|has been) (?:temporarily )?(?:blocked|banned|blacklisted)\b|(?:^\s*|"(?:code|type|error)"\s*:\s*")ip_(?:address_)?(?:blocked|banned|blacklisted)(?:"|\s*$)"#
+    ).unwrap()).is_match(text)
+}
+
 
 fn region_warning() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -490,6 +503,7 @@ pub struct Answer {
 impl Default for Result_ {
     fn default() -> Self {
         Result_ {
+            ip_blocked: false,
             state: String::new(),
             detail: String::new(),
             ms: 0,
@@ -652,4 +666,3 @@ pub fn visible(body: &str) -> (String, String) {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (title.trim().to_string(), collapsed)
 }
-

@@ -1,0 +1,53 @@
+#view .royal .exits {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));
+  gap:10px;
+}
+#exit-name-error:not(:empty) {color:var(--geo);font-weight:700;line-height:1.5}
+#view .royal .exits .exit-card {
+  min-height:108px;
+  padding:12px;
+  gap:7px;
+  text-align:start;
+  align-items:stretch;
+  flex-direction:column;
+  border-radius:12px;
+}
+#view .royal .exits .thumb {
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  border-radius:10px;
+  background:#fff6e0;
+}
+#view .royal .exits .thumb svg {width:28px;height:28px}
+#view .royal .exits .exit-card:not(.add-card) .thumb {position:absolute;inset-inline-start:12px;top:13px}
+#view .royal .exits .more {top:10px;inset-inline-end:9px;width:32px;height:32px}
+#view .royal .exits .gate-info {width:100%;overflow-wrap:anywhere}
+#view .royal .exits .name,
+#view .royal .exits .gate-status {padding-inline:45px 32px;justify-content:flex-start;line-height:1.45}
+#view .royal .exits .name {font-size:.94rem}
+#view .royal .exits .gate-status {font-size:.74rem;margin:1px 0 0;gap:6px}
+#view .royal .exits .gate-status::before {width:6px;height:6px;flex:none}
+#view .royal .exits .measured-ip {display:block;font-size:.81rem;margin:9px 0 2px;text-align:match-parent;line-height:1.4}
+#view .royal .exits .sub {justify-content:flex-start;gap:2px 9px;font-size:.76rem;line-height:1.55}
+#view .royal .exits .sub .bad {margin-top:7px;min-width:0}
+#view .royal .exits .exit-card > :is(.warp-recovery,.pill) {margin-top:auto;min-height:32px;padding:4px 6px;font-size:.76rem}
+#view .royal .exits .add-card {align-items:center;justify-content:center;flex-direction:row;color:var(--map-hot)}
+#view .royal .exits .add-card .thumb {background:transparent;color:inherit}
+@media(max-width:520px){
+  #view .royal .exits {gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr))}
+  #view .royal .exits .exit-card:not(.add-card) {padding:9px}
+  #view .royal .exits .exit-card:not(.add-card) .thumb {width:27px;height:27px;top:9px;inset-inline-start:8px}
+  #view .royal .exits .thumb svg {width:23px;height:23px}
+  #view .royal .exits .more {top:6px;inset-inline-end:5px}
+  #view .royal .exits .name {padding:31px 0 0;font-size:.87rem}
+  #view .royal .exits .gate-status {position:absolute;top:13px;inset-inline:40px 36px;justify-content:center;padding:0;font-size:.68rem;line-height:1.15}
+  #view .royal .exits .measured-ip {margin-top:4px;font-size:.74rem}
+  #view .royal .exits .sub {font-size:.72rem;gap:2px 6px}
+  #view .royal .exits .warp-recovery {flex-wrap:wrap}
+  #view .royal .exits .warp-recovery small {display:none}
+  #view .royal .exits .exit-card {min-height:96px}
+  #view .royal .exits .add-card {min-height:54px}
+}

@@ -158,7 +158,7 @@ impl Engine {
     pub fn new(store: Arc<Store>, dir: &str) -> Arc<Self> {
         let probes = check::load_probes(&std::path::Path::new(dir).join("probes.json"));
         let e = Arc::new(Engine {
-            bot:Default::default(),
+            bot:crate::telegram::Pairing::load(dir,&store.get()),
             ledger:Arc::new(crate::controls::Ledger::new(dir,&store.get().controls)),
             monitor: crate::observe::Monitor::new(dir),
             store,
@@ -227,18 +227,44 @@ impl Engine {
             let cfg=self.store.get();
             if !cfg.controls.limits.is_empty(){self.choose(&cfg,false);}
             if cfg.controls.recovery {
-                for x in cfg.exits.iter().filter(|x|x.enabled && matches!(x.kind.as_str(),config::WG|config::PROTON)){
+                for x in cfg.exits.iter().filter(|x|x.enabled && (x.tunnel() || (x.kind==config::WARP && x.account.is_some()))){
                     let due=self.inner.lock().unwrap().exits.get(&x.id).is_some_and(|e|
                         !e.checking && e.retry.is_some_and(|t|t<=Instant::now()));
                     if due {
                         if self.dialer(&x.id).is_none_or(|d|d.stopped()){self.reload().await;}
                         if self.store.get().exit(&x.id)!=Some(x){continue}
                         self.check_exit(&cfg,x).await;
+                        if x.kind==config::HIDEROUTE && self.exit_state(&x.id).is_some_and(|s|
+                            !s.up && !s.checking && s.recovery_attempts==4){
+                            let eng=self.clone();
+                            let exit=x.clone();
+                            tokio::spawn(async move{eng.repair_hide(exit).await;});
+                        }
                         self.choose(&self.store.get(),false);
                     }
                 }
             }
             if cfg.controls.standby {self.standby_checks(&cfg).await;}
+        }
+    }
+
+    async fn repair_hide(&self,mut x:Exit){
+        let Ok(_guard)=crate::addons::LOGIN.try_lock() else{return};
+        let cfg=self.store.get();
+        if !cfg.controls.recovery || cfg.exit(&x.id)!=Some(&x)
+            || !crate::addons::can_repair_hide(self.data_dir(),&cfg,&x)
+            || self.exit_state(&x.id).is_none_or(|s|s.up||s.checking){return}
+        let Some((code,_))=crate::addons::locations(self.data_dir(),&x.kind).into_iter()
+            .find(|(_,port)|x.address==format!("127.0.0.1:{port}")) else{return};
+        let previous=x.clone();
+        let Ok(key)=crate::addons::provision(self.data_dir(),&x.kind,&code,
+            &serde_json::json!({"reuse":true}),&cfg.panel.key).await else{return};
+        let now=self.store.get();
+        if !now.controls.recovery || crate::addons::competing_exit(&now,&x)
+            || self.exit_state(&x.id).is_none_or(|s|s.up||s.checking){return}
+        x.key=key;
+        if self.activate_provider(x.clone(),Some(previous),&cfg.panel.key).await.is_ok(){
+            crate::addons::bind_hide(self.data_dir(),&x,&cfg.panel.key);
         }
     }
 
@@ -417,6 +443,32 @@ impl Engine {
         }
     }
 
+    pub async fn activate_provider(&self, x:Exit, previous:Option<Exit>, panel_key:&str)->Result<(),String>{
+        let dial=warp::start_conf(&x.key).await?;
+        let trace=check::trace_exit(dial.as_ref(),Duration::from_secs(15)).await
+            .map_err(|_|"تونل پاسخ نداد؛ تنظیمات قبلی حفظ شد")?;
+        if trace.ip.parse::<std::net::IpAddr>().is_err() || trace.country!=x.region {
+            return Err("کشور خروجی با کشور انتخابی مطابقت ندارد؛ تنظیمات قبلی حفظ شد".into());
+        }
+        let _lock=self.reload_lock.lock().await;
+        self.store.update(|cfg|{
+            if cfg.panel.key!=panel_key || cfg.exit(&x.id)!=previous.as_ref(){
+                return Err("تنظیمات تغییر کرده است".into());
+            }
+            if let Some(old)=cfg.exit_mut(&x.id){*old=x.clone()}else{cfg.exits.push(x.clone())}
+            Ok(())
+        })?;
+        {
+            let mut st=self.inner.lock().unwrap();
+            st.built.insert(x.id.clone(),Self::sig(&x));
+            st.building.remove(&x.id);
+            st.exits.insert(x.id.clone(),ExitState{id:x.id.clone(),up:true,trace, ..Default::default()});
+            if let Some(old)=st.dialers.insert(x.id,dial){old.close()}
+        }
+        self.check_now();
+        Ok(())
+    }
+
     pub async fn reload(self: &Arc<Self>) {
         let _lock = self.reload_lock.lock().await;
         let cfg = self.store.get();
@@ -454,7 +506,7 @@ impl Engine {
                     continue;
                 }
                 if let Some(d) = st.dialers.remove(&x.id) {
-                    if matches!(x.kind.as_str(),config::PSIPHON|config::WG|config::PROTON) {
+                    if x.kind==config::PSIPHON || x.tunnel() {
                         d.close()
                     } else {
                         to_close.push(d)
@@ -525,7 +577,7 @@ impl Engine {
                         if let Some(es) = st.exits.get_mut(&x.id) {
                             es.err = err;
                             es.up = false;
-                            if matches!(x.kind.as_str(),config::WG|config::PROTON){es.schedule_retry();}
+                            if x.tunnel(){es.schedule_retry();}
                         }
                     }
                 }
@@ -637,19 +689,20 @@ impl Engine {
         .await;
         let cfg = self.store.get();
         self.choose(&cfg, false);
-        let mut attempted = std::collections::HashSet::new();
-        for x in cfg.exits.iter().filter(|x| x.kind == config::WARP && x.enabled && x.recover_ip) {
+        for x in cfg.exits.iter().filter(|x| x.kind == config::WARP && x.enabled && (cfg.auto_rotate || x.recover_ip)) {
             let Some(issue) = self.exit_state(&x.id).and_then(|s| s.warp_issue(&cfg, x)) else {
                 continue;
             };
-            attempted.insert(x.id.clone());
+            let confirmed_after = chrono::Utc::now();
             // A transient failure must not cost a registration.
             tokio::time::sleep(Duration::from_secs(2)).await;
             if self.store.get().exit(&x.id) != Some(x) { continue; }
             self.check_exit(&cfg, x).await;
             let fresh = self.store.get();
             if fresh.exit(&x.id) != Some(x)
-                || self.exit_state(&x.id).and_then(|s| s.warp_issue(&fresh, x)) != Some(issue.clone())
+                || fresh.services != cfg.services || fresh.controls.rules != cfg.controls.rules
+                || !self.exit_state(&x.id).is_some_and(|s| s.checked_at > Some(confirmed_after)
+                    && s.warp_issue(&fresh, x).as_ref() == Some(&issue))
             {
                 continue;
             }
@@ -659,10 +712,6 @@ impl Engine {
         }
         let cfg = self.store.get();
         self.choose(&cfg, false);
-        let stuck = self.stuck_locked(&cfg);
-        if cfg.auto_rotate && !stuck.is_empty() {
-            self.auto_rotate(&cfg, &attempted).await;
-        }
         Ok(())
     }
 
@@ -749,7 +798,8 @@ impl Engine {
             (dial,es.recovery_attempts)
         };
         let started = chrono::Utc::now();
-        let wireguard = matches!(x.kind.as_str(), config::WG | config::PROTON);
+        let wireguard = x.tunnel();
+        let warp_account = x.account.as_ref().filter(|_|x.kind==config::WARP && cfg.controls.recovery);
         // A single unreachable IP-reporting site is not evidence that a
         // working peer needs another session using the same private key.
         let (mut probe, mut results) = if wireguard {
@@ -764,11 +814,17 @@ impl Engine {
         let responding=wireguard && dial.tunnel_responded_since(started.timestamp_millis());
         // A connected UDP socket keeps the old address even when the peer's
         // hostname changes. Probe one fresh session before publishing a swap.
-        if probe.is_err() && wireguard && !service_ok && !responding
+        if probe.is_err() && (wireguard || (warp_account.is_some() && attempt>0 && dial.last_handshake().is_none())) && !service_ok && !responding
             && self.dialer(&x.id).is_some_and(|current| Arc::ptr_eq(&current, &dial))
         {
             let (index,failed)=if cfg.controls.recovery{(attempt,dial.peer_endpoint())}else{(0,None)};
-            if let Ok(candidate) = warp::start_conf_attempt(&x.key,index,failed).await {
+            // Reopen the UDP socket with the existing account. Never register
+            // a new WARP identity or rotate an IP for a missing handshake.
+            let replacement=match warp_account {
+                Some(account)=>warp::start(account).await,
+                None=>warp::start_conf_attempt(&x.key,index,failed).await,
+            };
+            if let Ok(candidate) = replacement {
                 let (trace,candidate_results)=if cfg.controls.recovery {
                     self.check_peer(cfg,x,candidate.clone()).await
                 } else {
@@ -817,7 +873,7 @@ impl Engine {
                     }
                 }
                 if !trace.ip.is_empty() {
-                    if cfg.controls.telegram && !es.trace.ip.is_empty() && trace.ip!=es.trace.ip {
+                    if cfg.controls.telegram && notify_ip_change(&x.kind, &es.trace.ip, &trace.ip) {
                         let _=self.ledger.alerts.try_send(format!("DARVAZEH: {} IP changed",x.id));
                     }
                     self.monitor.record_ip(&x.id, &trace);
@@ -829,7 +885,7 @@ impl Engine {
                 let success = results.get(&service.id).is_some_and(|r| r.state == check::OK);
                 es.sample(&service.id,success);
             }
-            if wireguard {
+            if wireguard || warp_account.is_some() {
                 if up {
                     es.retry=None;
                     es.recovery_attempts=0;
@@ -1113,46 +1169,6 @@ impl Engine {
         }
     }
 
-    fn stuck_locked(&self, cfg: &Config) -> Vec<String> {
-        let st = self.inner.lock().unwrap();
-        let mut out = Vec::new();
-        for s in &cfg.services {
-            if !s.enabled || !s.pin.is_empty() || !s.priority.is_empty() {
-                continue;
-            }
-            if let Some(ss) = st.services.get(&s.id) {
-                if ss.state == "down" {
-                    out.push(s.id.clone());
-                }
-            } else {
-                out.push(s.id.clone());
-            }
-        }
-        out
-    }
-
-    async fn auto_rotate(self: &Arc<Self>, cfg: &Config, attempted: &std::collections::HashSet<String>) {
-        for x in &cfg.exits {
-            if x.kind != config::WARP || !x.enabled || attempted.contains(&x.id)
-                || !self.exit_state(&x.id).is_some_and(|s| s.up && s.warp_issue(cfg,x).is_none()) {
-                continue;
-            }
-            for _ in 0..2 {
-                let current = self.store.get();
-                let Some(exit) = current.exit(&x.id) else { break };
-                if !current.auto_rotate { return; }
-                if let Err(err) = self.rotate(exit, Rotation::NoRoute).await {
-                    self.event("error",format!("{}: تعویض خودکار انجام نشد؛ {err}",x.name));
-                    return;
-                }
-                let fresh = self.store.get();
-                if self.stuck_locked(&fresh).is_empty() {
-                    return;
-                }
-            }
-        }
-    }
-
     fn take_rotation(&self, hourly: i64) -> bool {
         let mut st = self.inner.lock().unwrap();
         let now = Instant::now();
@@ -1194,7 +1210,7 @@ impl Engine {
         if trace.ip.parse::<std::net::IpAddr>().is_err() || trace.ip == old {
             return Err("نشانی متفاوتی دریافت نشد؛ حساب قبلی حفظ شد.".into());
         }
-        if let Rotation::Recovery(WarpIssue::Service(svc)) = mode {
+        if let Rotation::Recovery(svc) = mode {
             let service = cfg.service(svc).ok_or("سرویس حذف شده است.")?;
             let result = check::service(&Protected(candidate.clone()), &self.probes_for(service)).await;
             if result.state != check::OK {
@@ -1205,8 +1221,8 @@ impl Engine {
         let mut replacement = x.clone();
         replacement.account = Some(acc);
         self.store.update(|c| {
-            if (matches!(mode, Rotation::Recovery(_)) && (!x.recover_ip || c.services != cfg.services))
-                || (matches!(mode, Rotation::NoRoute) && !c.auto_rotate) {
+            if matches!(mode, Rotation::Recovery(_)) && ((!x.recover_ip && !c.auto_rotate)
+                || c.services != cfg.services || c.controls.rules != cfg.controls.rules) {
                 return Err("تنظیمات سرویس‌ها تغییر کرد.".into());
             }
             let ex = c
@@ -1234,9 +1250,8 @@ impl Engine {
         }
         self.monitor.record_ip(id,&trace);
         let why = match mode {
-            Rotation::Manual => "دستی",
-            Rotation::NoRoute => "خودکار",
-            Rotation::Recovery(_) => "بازیابی خودکار",
+            Rotation::Manual => "دستی".to_string(),
+            Rotation::Recovery(id) => format!("مسدود شدن IP در {id}"),
         };
         let mut text = format!("{}: IP تازه {} ({})", x.name, trace.ip, why);
         if !old.is_empty() {
@@ -1250,16 +1265,15 @@ impl Engine {
     }
 }
 
-enum Rotation<'a> {
-    Manual,
-    NoRoute,
-    Recovery(&'a WarpIssue),
+fn notify_ip_change(kind: &str, previous: &str, current: &str) -> bool {
+    !matches!(kind, config::WG | config::PROTON | config::XPROTON | config::HIDEROUTE)
+        && !previous.is_empty() && !current.is_empty() && current != previous
 }
 
-#[derive(Clone, PartialEq, Debug)]
-enum WarpIssue {
-    Offline,
-    Service(String),
+
+enum Rotation<'a> {
+    Manual,
+    Recovery(&'a str),
 }
 
 impl ExitState {
@@ -1267,20 +1281,16 @@ impl ExitState {
         self.retry=Some(Instant::now()+Duration::from_secs(10<<self.recovery_attempts.min(5)));
         self.recovery_attempts=self.recovery_attempts.saturating_add(1);
     }
-    fn warp_issue(&self, cfg: &Config, x: &Exit) -> Option<WarpIssue> {
+    fn warp_issue(&self, cfg: &Config, x: &Exit) -> Option<String> {
         if !x.enabled || x.kind != config::WARP || x.account.is_none()
-            || self.checking || self.checked_at.is_none() {
+            || !(cfg.auto_rotate || x.recover_ip) || !self.up || self.checking || self.checked_at.is_none() {
             return None;
-        }
-        if !self.up {
-            return (self.err.contains("timeout") || self.err.starts_with("trace: 403")
-                || self.err == "اتصال رد شد").then_some(WarpIssue::Offline);
         }
         cfg.services.iter().filter(|s| s.enabled && (s.pin.is_empty() || s.pin == x.id)
             && (s.priority.is_empty() || s.priority.contains(&x.id)))
             .find(|s| self.results.get(&s.id).is_some_and(|r| {
-                r.state == check::CHALLENGE && r.detail.contains("→ 403")
-            })).map(|s| WarpIssue::Service(s.id.clone()))
+                r.state == check::CHALLENGE && r.ip_blocked
+            })).map(|s| s.id.clone())
     }
 }
 
@@ -1300,7 +1310,17 @@ fn describe_state(st: Option<&ExitState>, svc: &str) -> &'static str {
     }
 }
 
+
+
 fn friendly(kind: &str, err: &str) -> String {
+    if err.contains("پاسخی به برقراری تونل WireGuard نرسید"){
+        match kind {
+            config::WARP=>return "سرور WARP به درخواست اتصال پاسخ نداد".into(),
+            config::HIDEROUTE=>return "سرور Hide به درخواست اتصال پاسخ نداد".into(),
+            config::XPROTON=>return "سرور Proton به درخواست اتصال پاسخ نداد".into(),
+            _=>{}
+        }
+    }
     let e = err.to_lowercase();
     if kind == config::DIRECT6
         && (e.contains("no suitable address")
@@ -1316,6 +1336,41 @@ fn friendly(kind: &str, err: &str) -> String {
         return "اتصال رد شد".into();
     }
     err.to_string()
+}
+
+fn rate(bytes: usize, elapsed: Duration) -> f64 {
+    bytes as f64 * 8. / elapsed.as_secs_f64().max(0.001) / 1e6
+}
+
+async fn speed_streams(dial: Arc<dyn Dialer>, method: &'static str, url: &'static str, size: usize, streams: usize)
+    -> Result<f64, String>
+{
+    let start = Instant::now();
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..streams {
+        let protected = Protected(dial.clone());
+        set.spawn(async move {
+            let payload = (method == "POST").then(|| vec![0u8; size]);
+            let answer = crate::httpc::request(&protected, method, url,
+                &[("Content-Type".into(), "application/octet-stream".into()), ("Cache-Control".into(), "no-cache".into())],
+                // Parallel streams share the link, so a 1 Mbit/s exit needs
+                // about 24 s for the download phase alone.
+                payload, false, Duration::from_secs(45), size + 1, Arc::new(crate::stream::tls_config()))
+                .await.map_err(|e| format!("آزمون سرعت: {}", crate::httpc::short_err(&e)))?;
+            if !(200..300).contains(&answer.status) || (method == "GET" && answer.body.len() != size) {
+                return Err(format!("پاسخ نامعتبر آزمون سرعت · HTTP {}", answer.status));
+            }
+            Ok::<usize, String>(size)
+        });
+    }
+    let mut bytes = 0;
+    while let Some(done) = set.join_next().await {
+        match done.map_err(|_| "آزمون سرعت لغو شد".to_string()).and_then(|r| r) {
+            Ok(n) => bytes += n,
+            Err(e) => { set.abort_all(); return Err(e); }
+        }
+    }
+    Ok(rate(bytes, start.elapsed()))
 }
 
 pub struct Meter {
@@ -1582,24 +1637,11 @@ impl Engine {
         static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _guard = LOCK.try_lock().map_err(|_| "آزمون دیگری در حال اجراست")?;
         let dial = self.dialer(id).ok_or("گذرگاه متصل نیست")?;
-        let protected = Protected(dial.clone());
-        let mut rates = [0.;2];
-        for (i,(method,url,size)) in [
-            ("GET","https://speed.cloudflare.com/__down?bytes=1048576",1048576usize),
-            ("POST","https://speed.cloudflare.com/__up",262144usize)
-        ].into_iter().enumerate() {
-            let payload = (i==1).then(||vec![0u8;size]);
-            let start = Instant::now();
-            let answer = crate::httpc::request(&protected,method,url,
-                &[("Content-Type".into(),"application/octet-stream".into()),("Cache-Control".into(),"no-cache".into())],
-                payload,false,Duration::from_secs(20),1048577,Arc::new(crate::stream::tls_config()))
-                .await.map_err(|e| format!("آزمون سرعت: {}",crate::httpc::short_err(&e)))?;
-            if !(200..300).contains(&answer.status) || (i==0 && answer.body.len()!=size) {
-                return Err(format!("پاسخ نامعتبر آزمون سرعت · HTTP {}", answer.status));
-            }
-            rates[i] = size as f64 * 8. / start.elapsed().as_secs_f64().max(0.001) / 1e6;
-        }
-        let result = Speed {download:rates[0],upload:rates[1],at:chrono::Utc::now().timestamp()};
+        // Several streams measure the link capacity rather than one stream's
+        // share, and spread the TLS handshake cost over more transferred bytes.
+        let download = speed_streams(dial.clone(),"GET","https://speed.cloudflare.com/__down?bytes=1048576",1048576,3).await?;
+        let upload = speed_streams(dial.clone(),"POST","https://speed.cloudflare.com/__up",262144,2).await?;
+        let result = Speed {download,upload,at:chrono::Utc::now().timestamp()};
         {
             let mut st = self.inner.lock().unwrap();
             if !st.dialers.get(id).is_some_and(|d|Arc::ptr_eq(d,&dial)) {return Err("گذرگاه تغییر کرد".into());}
@@ -1650,7 +1692,7 @@ impl Engine {
             };
             serde_json::json!({"service":s.id,"selected":details(selected),"standby":standby.as_deref().and_then(details)})
         }).collect();
-        let peers:Vec<_>=cfg.exits.iter().filter(|x|x.enabled && matches!(x.kind.as_str(),config::WG|config::PROTON|config::WARP))
+        let peers:Vec<_>=cfg.exits.iter().filter(|x|x.enabled && (x.tunnel()||x.kind==config::WARP))
             .map(|x|serde_json::json!({"id":x.id,"handshake":st.dialers.get(&x.id).and_then(|d|d.last_handshake())})).collect();
         drop(st);
         serde_json::json!({"controls":options,"token_set":token_set,"routes":routes,"peers":peers,"history":self.ledger.report()})
@@ -1814,7 +1856,7 @@ impl Engine {
                     if initial.stage!="lane-default" || profile.lane=="gaming"{
                         return Ok((initial,None));
                     }
-                    if cfg.exit(&profile.primary).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)){
+                    if cfg.exit(&profile.primary).is_some_and(Exit::tunnel){
                         initial.target=profile.primary.clone();
                     }
                 }
@@ -1822,7 +1864,7 @@ impl Engine {
                 if initial.target=="block" && initial.failover_service.is_some() {
                     return Ok((initial,None));
                 }
-                if !cfg.exit(&initial.target).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)) { break; }
+                if !cfg.exit(&initial.target).is_some_and(Exit::tunnel) { break; }
                 if !attempted.insert(initial.target.clone()) {return Err("WireGuard DNS unavailable".into());}
                 let dialer = self.dialer(&initial.target).ok_or("WireGuard unavailable")?;
                 let fast=connecting && initial.failover_service.as_ref().is_some_and(|id|self.fast_path(&cfg,id,&initial.target));
@@ -1851,7 +1893,7 @@ impl Engine {
             if d.target != id && d.target != "block" { return Err("WireGuard route changed".into()); }
             d.dns = "WireGuard".into();
         } else if !profile.lane.is_empty() && q.host.parse::<std::net::IpAddr>().is_err()
-            && cfg.exit(&d.target).is_some_and(|x|matches!(x.kind.as_str(),config::WG|config::PROTON)){
+            && cfg.exit(&d.target).is_some_and(Exit::tunnel){
             return Err("WireGuard requires a domain rule for tunnel DNS".into());
         }
         let rule = if d.index > 0 {

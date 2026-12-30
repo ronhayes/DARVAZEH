@@ -1,6 +1,10 @@
 <p align="center"><a href="README.md">فارسی</a> · <strong>English</strong></p>
 <p align="center"><img src="assets/static/shahrah.svg" width="680" alt="A caravan passing through the gate at sunrise"></p>
 
+> **Known limitations:** Telegram alert delivery and aggregation are not
+> guaranteed during network outages, queue saturation, or restarts. Separate
+> recovery-key backups and observed-route reporting are not production-ready.
+
 # DARVAZEH
 
 **One proxy address, a different route for each service.** DARVAZEH runs on your Linux server and checks which exits can reach each site. For example, you can route ChatGPT through WARP, keep IPv6 as its backup and leave other traffic on the server’s usual route.
@@ -30,6 +34,8 @@ The installer checks the release binary against SHA256SUMS, starts the service a
 
 A fresh install has WARP and the server’s IPv4 and IPv6 exits. Built-in WARP leaves the system default route alone. Other options require explicit setup: Psiphon, Opera, [hola-proxy](https://github.com/snawoot-proxies-forks/hola-proxy), SSH, SOCKS5 and HTTP CONNECT. Enable or install a provider first, then add the exit. Availability depends on the provider.
 
+For [Proton](https://github.com/IzumiRain/xProton) or [Hide](https://github.com/icubaby/HideRoute), choose **Install** in the HTTPS panel, select a country and sign in. Linux with Python 3, tar and gzip is required. DARVAZEH verifies the package SHA256 and saves WireGuard keys after verifying the exit IP and country. It keeps one encrypted session per provider on the server, separate from configuration backups. Passwords and one-time codes are not saved. Additional locations reuse this session subject to account limits. Use **Sign in again** after an upgrade from a version without saved sessions, a panel key change or session expiry. **Forget saved session** removes local login tokens and leaves existing tunnels intact.
+
 | Mode | How it works |
 | --- | --- |
 | Automatic | Keeps a working route and can prefer the previous country when switching. |
@@ -57,7 +63,7 @@ Replace `PORT` with the proxy port. It listens locally by default. For remote ac
 ### Version 1.2.0
 
 - **Lanes:** assign an inbound port, access policy and quota per lane. Select the port card under Routing. Gaming only blocks destinations outside the allowlist. Iranian routes require a verified Iranian exit.
-- **Settings → Telegram:** choose the language for alerts and buttons. Enter a user’s numeric ID and role, select **Pair bot**, then **Copy command**. The account owner must send the command in the bot’s private chat within two minutes. Pair again after restarting.
+- **Settings → Telegram:** save a dedicated bot token and private chat ID, enable private administration and select **Check bot connection**. Enter a user’s numeric ID and role, select **Pair bot**, then **Copy command**. The account owner must send the command in the bot’s private chat within two minutes. Approved roles survive restarts. Pair again after changing the token, notification recipient or panel password. Pending changes and pairing codes are never restored.
 - **Telegram backups:** pair the private notification recipient as an administrator. Store the separate passphrase outside Telegram. Set the interval to 1–720 hours or zero to disable. Delivery is off by default and survives restarts once enabled. Changing the panel password or username disables the schedule.
 - **Security:** change your panel password after upgrading to switch to PBKDF2-SHA256. Existing credentials remain valid until changed. Logout revokes the current server session. Restarting the service requires a new login. Rerun the installer to apply the new systemd restrictions.
 
@@ -68,7 +74,7 @@ Replace `PORT` with the proxy port. It listens locally by default. For remote ac
 - Select **View and edit file** on the WireGuard card. Leave `********` unchanged to keep the stored private and preshared keys. Edit the endpoint, DNS or other fields, or select a replacement file, then save.
 - If the peer does not respond, check whether the profile is still valid, verify the endpoint and UDP port, and check for another device using the same key. Request a fresh profile from the provider if needed. Keep the file and private key out of issue reports.
 - Domains routed to WireGuard before resolution use in-tunnel DNS. Use `socks5h`, domain rules and a numeric endpoint to avoid external resolution. IP rules may apply after DNS. The optional Quad9 and Cloudflare Security presets change public DNS only when saved.
-- In **Settings → SSL certificate**, test domain ownership first. Issuance and renewal require Certbot and OpenSSL in `/usr/bin` and public access to TCP 80. Back up the data directory separately. JSON backups exclude ACME files.
+- In **Settings → SSL certificate**, choose domain or public IP and test ownership first. The service must be able to bind public TCP 80. Install OpenSSL and Certbot (5.4+ with `--ip-address` and `shortlived` support for IP certificates). The administrator can override `/usr/bin/certbot` with an absolute `DARVAZEH_CERTBOT` path. Renewal checks run every six hours during the last three days for IPs or thirty days for domains. If the browser warns, check the address, validity dates and certificate chain before signing in. Back up the data directory separately. JSON backups exclude ACME files.
 - Browsers fetch service logos from official hosts without sending the panel URL. Those hosts see the browser IP. Failed requests fall back to initials.
 
 ## Administration
@@ -90,10 +96,10 @@ Back up `/etc/darvazeh` securely before upgrading. Use Settings → Updates or r
 Install Git, `build-essential` and a current stable Rust toolchain with Cargo.
 
 ```bash
-git clone --depth 1 --branch v1.2.0 https://github.com/ronhayes/DARVAZEH.git &&
+git clone --depth 1 --branch v1.2.1 https://github.com/ronhayes/DARVAZEH.git &&
 cd DARVAZEH &&
-DARVAZEH_VERSION=v1.2.0 cargo build --release --locked &&
+DARVAZEH_VERSION=v1.2.1 cargo build --release --locked &&
 sudo bash install.sh --binary ./target/release/darvazeh
 ```
 
-Based on NeoExit 1.1.0 by NeoAurora. [MIT license](LICENSE) · [Data and font licenses](licenses) · [Brand notices](assets/static/brands/NOTICE.txt)
+Based on NeoExit 1.1.0 by NeoAurora. [MIT license](LICENSE) · [Data and font licenses](licenses) · [Dependency notices](licenses/THIRD-PARTY-NOTICES.txt) · [Brand notices](assets/static/brands/NOTICE.txt)

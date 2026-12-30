@@ -84,6 +84,9 @@ const messages = new Map(Object.entries({
   "تنظیمات هم‌زمان تغییر کرد؛ دوباره تلاش کنید.":"Concurrent settings change. Try again.",
   "این سرور IPv6 ندارد":"IPv6 unavailable on this server","جواب نداد (timeout)":"Timed out","اتصال رد شد":"Connection refused",
   "پاسخی به برقراری تونل WireGuard نرسید":"No WireGuard handshake response",
+  "سرور WARP به درخواست اتصال پاسخ نداد":"WARP did not respond to the connection request",
+  "سرور Hide به درخواست اتصال پاسخ نداد":"Hide did not respond to the connection request",
+  "سرور Proton به درخواست اتصال پاسخ نداد":"Proton did not respond to the connection request",
   "DNS داخل تونل پاسخ نداد":"In-tunnel DNS did not respond",
   "اتصال برقرار نشد":"Connection failed","مقصد داخلی مجاز نیست":"Private destination blocked","DNS بدون پاسخ":"No DNS response",
   "گذرگاه متصل نیست":"Exit disconnected","آزمون دیگری در حال اجراست":"Another test is running",
@@ -105,6 +108,19 @@ const messages = new Map(Object.entries({
 }));
 
 function serverText(text){
+  if(text==="This name already exists. Choose a different name.")return i18n("این نام قبلاً ثبت شده؛ لطفاً نام متفاوتی انتخاب کنید",text);
+  if(text==="Exit name cannot be empty.")return i18n("نام گذرگاه نمی‌تواند خالی باشد.","Exit name cannot be empty.");
+  if(LANG==="fa"&&typeof text==="string"&&text.startsWith("Telegram")){
+    return ({
+      "Telegram: invalid or revoked bot token":"تلگرام توکن را رد کرد. توکن جدید BotFather را ذخیره کنید.",
+      "Telegram: check chat ID and send /start first":"شناسهٔ گفت‌وگو را بررسی کنید و در ربات /start بزنید.",
+      "Telegram: bot blocked or chat inaccessible":"ربات مسدود است یا به این گفت‌وگو دسترسی ندارد.",
+      "Telegram: webhook or another poller is active":"وب‌هوک یا دریافت‌کنندهٔ دیگری برای این ربات فعال است.",
+      "Telegram: rate limit reached":"تلگرام تعداد درخواست‌ها را محدود کرده است.",
+      "Telegram unreachable":"ارتباط سرور با تلگرام برقرار نشد.",
+      "Telegram delivery failed":"ارسال پیام تلگرام ناموفق بود."
+    })[text]||text;
+  }
   if(LANG!=="en" || !text || !/[آ-ی]/.test(text))return text;
   if(messages.has(text))return messages.get(text);
   if(text.endsWith(" · این خروجی UDP ندارد"))return serverText(text.split(" · این خروجی UDP ندارد")[0])+" · UDP unsupported";

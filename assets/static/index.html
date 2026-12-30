@@ -9,17 +9,19 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="shahrah.css">
-<link rel="stylesheet" href="diwan.css?v=2">
+<link rel="stylesheet" href="diwan.css?v=3">
 <link rel="stylesheet" href="network.css">
 <link rel="stylesheet" href="routing.css?v=4">
 <link rel="stylesheet" href="controls.css?v=7">
 <link rel="stylesheet" href="observe.css?v=3">
 <link rel="stylesheet" href="language.css?v=1">
 <link rel="stylesheet" href="desks.css?v=1">
-<link rel="stylesheet" href="caravan.css?v=7">
-<script src="language.js?v=5"></script>
+<link rel="stylesheet" href="caravan.css?v=8">
+<link rel="stylesheet" href="exits.css?v=2">
+<script src="language.js?v=8"></script>
 </head>
 <body>
+<div id="startup" class="login" role="status" dir="auto">در حال دریافت وضعیت…</div>
 
 <div id="login" class="login" hidden>
   <div class="login-panel">
@@ -57,6 +59,7 @@
   </header>
 
   <div class="workspace">
+  <p class="form-error" id="state-warning" role="status" hidden></p>
   <aside id="issues" hidden>
     <div class="net-row"><strong role="status"></strong><button class="pill" type="button" aria-expanded="false" aria-controls="issue-list"></button></div>
     <div id="issue-list" class="stack" hidden></div>
@@ -65,7 +68,7 @@
     <strong role="status"></strong>
     <button type="button" class="pill">مشاهده به‌روزرسانی</button>
   </aside>
-  <main id="view"></main><footer class="heritage-footer">
+  <main id="view" tabindex="-1"></main><footer class="heritage-footer">
     <bdi>DARVAZEH</bdi>
     <a href="https://ronhayes.github.io/DARVAZEH/#guide" target="_blank" rel="noreferrer">راهنما</a>
     <a href="https://github.com/ronhayes/DARVAZEH" target="_blank" rel="noreferrer">GitHub</a>
@@ -98,7 +101,7 @@
       </div>
       </details>
     </fieldset>
-    <label class="field"><span>اسم</span><input name="name" required maxlength="40"></label>
+    <label class="field"><span>اسم</span><input name="name" required maxlength="40" aria-describedby="exit-name-error"><small id="exit-name-error" role="alert"></small></label>
     <label class="field" data-for="opera"><span>منطقه</span>
       <select name="opera_region"><option value="EU">اروپا</option><option value="AS">آسیا</option><option value="AM">آمریکا</option></select></label>
     <label class="field" data-for="psiphon"><span>کشور خروجی</span><select name="psiphon_region" id="psiphon-region"></select></label>
@@ -131,11 +134,11 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="world.js"></script>
 <script src="countries.js"></script>
-<script src="network.js?v=13"></script>
+<script src="network.js?v=14"></script>
 <script src="release.js?v=9"></script>
-<script src="observe.js?v=7"></script>
+<script src="observe.js?v=8"></script>
 <script src="routing.js?v=6"></script>
-<script src="issues.js?v=1"></script>
-<script src="app.js?v=25"></script>
+<script src="issues.js?v=3"></script>
+<script src="app.js?v=41"></script>
 </body>
 </html>

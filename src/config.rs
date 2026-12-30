@@ -12,6 +12,8 @@ pub const DIRECT4: &str = "direct4";
 pub const DIRECT6: &str = "direct6";
 pub const WARP: &str = "warp";
 pub const SOCKS5: &str = "socks5";
+pub const XPROTON: &str = "xproton";
+pub const HIDEROUTE: &str = "hideroute";
 pub const HTTP: &str = "http";
 pub const OPERA: &str = "opera";
 pub const PSIPHON: &str = "psiphon";
@@ -21,7 +23,7 @@ pub const PROTON: &str = "proton";
 
 pub fn kinds() -> &'static [&'static str] {
     &[
-        WARP, PSIPHON, OPERA, HOLA, SSH, SOCKS5, HTTP, DIRECT4, DIRECT6, WG,
+        WARP, PSIPHON, OPERA, HOLA, SSH, SOCKS5, HTTP, DIRECT4, DIRECT6, WG, XPROTON, HIDEROUTE,
     ]
 }
 
@@ -146,6 +148,13 @@ pub struct Exit {
     pub key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub host_key: String,
+}
+
+impl Exit {
+    pub fn tunnel(&self) -> bool {
+        matches!(self.kind.as_str(), WG | PROTON)
+            || (matches!(self.kind.as_str(), XPROTON | HIDEROUTE) && !self.key.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -281,6 +290,40 @@ pub fn default_services() -> Vec<Service> {
 pub struct Store {
     mu: Mutex<Config>,
     path: PathBuf,
+    exit_names:Mutex<std::collections::HashMap<String,u64>>,
+}
+
+tokio::task_local! { static EXIT_NAME_OWNER:u64; }
+pub(crate) struct ExitNameReservation<'a>{store:&'a Store,key:String,owner:u64}
+impl ExitNameReservation<'_>{
+    pub async fn scope<F:std::future::Future>(&self,future:F)->F::Output{
+        EXIT_NAME_OWNER.scope(self.owner,future).await
+    }
+}
+impl Drop for ExitNameReservation<'_>{
+    fn drop(&mut self){
+        let mut reserved=self.store.exit_names.lock().unwrap();
+        if reserved.get(&self.key)==Some(&self.owner){reserved.remove(&self.key);}
+    }
+}
+
+pub const DUPLICATE_EXIT_NAME:&str="This name already exists. Choose a different name.";
+pub const EMPTY_EXIT_NAME:&str="Exit name cannot be empty.";
+
+fn exit_name_key(name:&str)->String{
+    use unicode_casefold::UnicodeCaseFold;
+    use unicode_normalization::UnicodeNormalization;
+    name.trim().nfkc().case_fold().map(|c|match c{'ي'|'ى'=>'ی','ك'=>'ک',_=>c})
+        .nfkc().collect()
+}
+
+pub(crate) fn check_exit_name(cfg:&Config,id:&str,name:&str)->Result<(),String>{
+    let key=exit_name_key(name);
+    if key.is_empty(){return Err(EMPTY_EXIT_NAME.into())}
+    if cfg.exits.iter().any(|x|x.id!=id && exit_name_key(&x.name)==key){
+        return Err(DUPLICATE_EXIT_NAME.into())
+    }
+    Ok(())
 }
 
 impl Store {
@@ -292,6 +335,7 @@ impl Store {
         Ok(Store {
             mu: Mutex::new(c),
             path: path.to_path_buf(),
+            exit_names:Mutex::default(),
         })
     }
 
@@ -347,6 +391,7 @@ impl Store {
         let s = Store {
             mu: Mutex::new(c),
             path: path.to_path_buf(),
+            exit_names:Mutex::default(),
         };
         s.save()?;
         Ok((s, pass))
@@ -356,10 +401,32 @@ impl Store {
         self.mu.lock().unwrap().clone()
     }
 
+    pub(crate) fn reserve_exit_name(&self,id:&str,name:&str)->Result<ExitNameReservation<'_>,String>{
+        let cfg=self.mu.lock().unwrap();
+        let key=exit_name_key(name);
+        if key.is_empty(){return Err(EMPTY_EXIT_NAME.into())}
+        if !cfg.exit(id).is_some_and(|x|x.name==name){check_exit_name(&cfg,id,name)?}
+        let mut reserved=self.exit_names.lock().unwrap();
+        if reserved.contains_key(&key){return Err(DUPLICATE_EXIT_NAME.into())}
+        let owner=rand::random::<u64>();
+        reserved.insert(key.clone(),owner);
+        Ok(ExitNameReservation{store:self,key,owner})
+    }
+
     pub fn update<F: FnOnce(&mut Config) -> Result<(), String>>(&self, f: F) -> Result<(), String> {
         let mut guard = self.mu.lock().unwrap();
         let mut c = guard.clone();
         f(&mut c)?;
+        let reserved=self.exit_names.lock().unwrap();
+        let owner=EXIT_NAME_OWNER.try_with(|v|*v).ok();
+        for x in &c.exits{
+            if guard.exit(&x.id).is_some_and(|old|old.name==x.name){continue}
+            if reserved.get(&exit_name_key(&x.name)).is_some_and(|id|Some(*id)!=owner){
+                return Err(DUPLICATE_EXIT_NAME.into())
+            }
+            check_exit_name(&c,&x.id,&x.name)?;
+        }
+        drop(reserved);
         c.validate()?;
         let old = guard.clone();
         *guard = c;
@@ -469,6 +536,13 @@ impl Config {
                         return Err(format!("{}: Opera's region is EU, AS or AM", e.name));
                     }
                 }
+                XPROTON | HIDEROUTE => {
+                    if e.tunnel() { crate::warp::parse_conf(&e.key)?; }
+                    if !e.user.is_empty() || !e.pass.is_empty()
+                        || (!e.region.is_empty() && (e.region.len()!=2 || !e.region.bytes().all(|b|b.is_ascii_uppercase()))) {
+                        return Err("Invalid provider settings".into());
+                    }
+                }
                 SOCKS5 | HTTP | SSH => {
                     if split_host_port(&e.address).is_err() {
                         return Err(format!("{}: address must be host:port", e.name));
@@ -520,7 +594,16 @@ impl Config {
         let mut ports: HashSet<i64> = HashSet::new();
         ports.insert(self.panel.port);
         ports.insert(self.proxy.port);
-        self.network.validate(&ids, &mut ports)
+        self.network.validate(&ids, &mut ports)?;
+        for e in self.exits.iter().filter(|e| matches!(e.kind.as_str(), XPROTON | HIDEROUTE)) {
+            let port=e.address.strip_prefix("127.0.0.1:").and_then(|s|s.parse::<u16>().ok())
+                .filter(|p| *p!=0 && e.address==format!("127.0.0.1:{p}"))
+                .ok_or("Expected 127.0.0.1:port")?;
+            if !ports.insert(i64::from(port)) {
+                return Err(format!("Local port {port} is already in use by DARVAZEH"));
+            }
+        }
+        Ok(())
     }
 
     pub fn exit(&self, id: &str) -> Option<&Exit> {
@@ -722,4 +805,3 @@ fn free_port(lo: u16, hi: u16) -> Result<i64, String> {
     }
     Err("پورت آزاد برای راه‌اندازی پیدا نشد".into())
 }
-
