@@ -9,7 +9,7 @@
   <link rel="icon" href="art/icon.svg">
   <link rel="preload" href="art/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="site.css?v=113">
-  <script defer src="site.js?v=113"></script>
+  <script defer src="site.js?v=121"></script>
 </head>
 <body id="top">
 <a class="skip" href="#guide">پرش به راهنما</a>
@@ -26,10 +26,11 @@
   <section class="hero">
     <img src="art/shahrah.svg" alt="" width="800" height="360">
     <div>
-      <a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.3">نسخهٔ <bdi>v1.1.3</bdi> · لینوکس <bdi>amd64</bdi></a>
+      <a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.2.1">نسخهٔ <bdi>v1.2.1</bdi> · لینوکس <bdi>amd64</bdi></a>
       <h1>دروازه</h1>
       <strong>برای هر سرویس، یک مسیر مطمئن</strong>
       <p>خروجی‌های سرورتان را در پنل فارسی و انگلیسی مدیریت کنید. برای هر سایت مسیر دلخواهتان را بچینید تا هنگام قطعی، دروازه به خروجی سالم بعدی برود.</p>
+      <p>محدودیت: تحویل همهٔ هشدارهای تلگرام در قطع شبکه یا راه‌اندازی مجدد تضمین‌شده نیست. تصمیم مسیریابی پیکربندی‌شده به‌تنهایی اثبات مسیر واقعی نیست.</p>
       <div class="actions"><a class="primary" href="#install">نصب روی سرور <span>←</span></a><a class="secondary" href="#guide">راهنمای کامل</a></div>
     </div>
   </section>
@@ -70,14 +71,14 @@ sudo bash install.sh</pre>
         <p>نصب‌کننده فایل اجرایی را با SHA256 بررسی می‌کند و سرویس را به راه می‌اندازد.</p>
       </div>
       <div class="method">
-        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.3/install.sh -o install.sh &amp;&amp;
-sudo bash install.sh --version v1.1.3</pre>
+        <pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.2.1/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh --version v1.2.1</pre>
         <p>برای نصب نسخه‌ای دیگر، شمارهٔ نسخه را در هر دو خط تغییر دهید.</p>
       </div>
       <div class="method">
-        <pre>git clone --branch v1.1.3 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
+        <pre>git clone --branch v1.2.1 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
 cd DARVAZEH &amp;&amp;
-DARVAZEH_VERSION=v1.1.3 cargo build --release --locked &amp;&amp;
+DARVAZEH_VERSION=v1.2.1 cargo build --release --locked &amp;&amp;
 sudo bash install.sh --binary ./target/release/darvazeh</pre>
         <p>به Git، بستهٔ build-essential و نسخهٔ پایدار و به‌روز Rust و Cargo نیاز دارید.</p>
       </div>

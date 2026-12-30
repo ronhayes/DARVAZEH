@@ -7,7 +7,7 @@
   <title>DARVAZEH | Proxy routing and installation guide</title>
   <link rel="icon" href="art/icon.svg">
   <link rel="stylesheet" href="site.css?v=113">
-  <script defer src="site.js?v=113"></script>
+  <script defer src="site.js?v=121"></script>
 </head>
 <body id="top">
 <a class="skip" href="#guide">Skip to guide</a>
@@ -21,9 +21,10 @@
 <main>
   <section class="hero">
     <img src="art/shahrah.svg" alt="" width="800" height="360">
-    <div><a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.1.3">Release <bdi>v1.1.3</bdi> · Linux amd64</a>
+    <div><a class="version" href="https://github.com/ronhayes/DARVAZEH/releases/tag/v1.2.1">Release <bdi>v1.2.1</bdi> · Linux amd64</a>
       <h1>DARVAZEH</h1><strong>Choose a route for each service</strong>
       <p>Keep one proxy address in your apps. Set the exits each site can use and let your server switch to the next healthy one.</p>
+      <p>Limitations: Telegram alert delivery is not guaranteed during outages or restarts. A configured routing decision does not prove an observed route.</p>
       <div class="actions"><a class="primary" href="#install">Install on Linux →</a><a class="secondary" href="#guide">Read the guide</a></div>
     </div>
   </section>
@@ -45,11 +46,11 @@
     <div class="installer"><div class="methods" aria-label="Install method"><button>Latest</button><button>Specific version</button><button>From source</button></div>
       <div class="method"><pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/main/install.sh -o install.sh &amp;&amp;
 sudo bash install.sh</pre><p>The installer verifies SHA256 and starts the service.</p></div>
-      <div class="method"><pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.1.3/install.sh -o install.sh &amp;&amp;
-sudo bash install.sh --version v1.1.3</pre><p>Change the version in both lines to pin a different release.</p></div>
-      <div class="method"><pre>git clone --branch v1.1.3 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
+      <div class="method"><pre>curl -fsSL https://raw.githubusercontent.com/ronhayes/DARVAZEH/v1.2.1/install.sh -o install.sh &amp;&amp;
+sudo bash install.sh --version v1.2.1</pre><p>Change the version in both lines to pin a different release.</p></div>
+      <div class="method"><pre>git clone --branch v1.2.1 --depth 1 https://github.com/ronhayes/DARVAZEH.git &amp;&amp;
 cd DARVAZEH &amp;&amp;
-DARVAZEH_VERSION=v1.1.3 cargo build --release --locked &amp;&amp;
+DARVAZEH_VERSION=v1.2.1 cargo build --release --locked &amp;&amp;
 sudo bash install.sh --binary ./target/release/darvazeh</pre><p>Requires Git, build-essential and a current stable Rust toolchain.</p></div>
     </div>
   </section>
@@ -86,7 +87,7 @@ sudo darvazeh start</pre><p>Check the service status and a real connection after
         <details><summary>HTTP 407?</summary><p>Enter the proxy credentials for that port, separate from panel credentials.</p></details>
         <details><summary>Unexpected IP or blocked site?</summary><p>Check the domain, priority list, fixed port and blocking rules. Reconnect the app. Some providers assign different addresses per connection.</p></details>
         <details><summary>Hola reports a temporary restriction?</summary><p>Wait for the provider cooldown. Choose another approved exit if needed.</p></details>
-        <details><summary>Is ARM64 supported?</summary><p>The v1.1.3 binary is Linux amd64 only. ARM64 execution is unverified.</p></details>
+        <details><summary>Is ARM64 supported?</summary><p>The v1.2.1 binary is Linux amd64 only. ARM64 execution is unverified.</p></details>
       </article>
       <article id="remove"><h3>Uninstall</h3><p>Remove application dependencies and make a backup first. This deletes the service, executable and settings. Run from the installer directory.</p><details><summary>Show removal command</summary><pre>sudo bash install.sh --uninstall</pre></details></article>
     </div></div>
